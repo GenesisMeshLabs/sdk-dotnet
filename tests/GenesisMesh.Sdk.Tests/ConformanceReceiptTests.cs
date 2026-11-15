@@ -94,6 +94,35 @@ public class ConformanceReceiptTests
         }
     }
 
+    /// <summary>
+    /// A receipt counts only the rows that passed: one admin_auth vector checked is one run, the rest are in
+    /// neither count, so the core's receipt-check finds them missing.
+    /// </summary>
+    [Fact]
+    public void AReceiptCountsOnlyTheVectorsThatPassed()
+    {
+        var declared = AdminAuthTests.Receipt();
+        Assert.True(declared.Run[ConformanceReceipts.NoKind] > 1);
+
+        var one = ConformanceReceipts.Checked(declared, ["adm-001"]);
+        Assert.Equal(1, Assert.Single(one.Run).Value);
+        Assert.Equal(declared.NotRun, one.NotRun);
+        Assert.Empty(ConformanceReceipts.Checked(declared, []).Run);
+        Assert.Equal(declared.Run, ConformanceReceipts.Checked(declared, AdminAuthTests.VectorIds()
+            .Select(row => (string)row[0]).ToList()).Run);
+    }
+
+    [Fact]
+    public void AVectorTheRunnerDoesNotRunCannotPass()
+    {
+        Assert.Throws<InvalidOperationException>(() => ConformanceReceipts.Checked(AdminAuthTests.Receipt(), ["no-such-vector"]));
+        var grants = GrantsTests.Receipt();
+        using var doc = JsonDocument.Parse(File.ReadAllText(ConformanceReceipts.SuitePath("grants")));
+        var notRun = doc.RootElement.GetProperty("vectors").EnumerateArray()
+            .First(v => grants.NotRun.ContainsKey(ConformanceReceipts.KindOf(v))).GetProperty("id").GetString()!;
+        Assert.Throws<InvalidOperationException>(() => ConformanceReceipts.Checked(grants, [notRun]));
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]

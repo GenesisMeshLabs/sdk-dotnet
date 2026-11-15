@@ -12,7 +12,7 @@ namespace GenesisMesh.Sdk.Tests;
 /// (attestations, treaties, revocation feeds and grants) judged at their own time and judged now. Every vector runs.
 /// Then the horizon helpers, the grace hint and the grant check judged now.
 /// </summary>
-public class VouchingTests
+public class VouchingTests(ReceiptCollector<VouchingTests> receipts) : IClassFixture<ReceiptCollector<VouchingTests>>
 {
     private static readonly string SuitePath = Path.Combine(AppContext.BaseDirectory, "testdata", "conformance", "vouching.json");
     private static readonly HashSet<string> KindsRun = new() { "record_vouching" };
@@ -32,7 +32,7 @@ public class VouchingTests
         "vouching", typeof(VouchingTests), nameof(ReproducesTheReferenceVerdicts), VectorIds(), KindsRun);
 
     [Fact]
-    public void EveryKindIsRunOrListedAsNotRun() => ConformanceReceipts.Record(Receipt());
+    public void EveryKindIsRunOrListedAsNotRun() => Assert.NotNull(Receipt());
 
     private static NAKeyHistory History(JsonElement input)
     {
@@ -52,16 +52,22 @@ public class VouchingTests
     [MemberData(nameof(VectorIds))]
     public void ReproducesTheReferenceVerdicts(string id)
     {
-        var v = Vector(id);
-        Assert.Equal("record_vouching", v.GetProperty("kind").GetString());
-        var input = v.GetProperty("input");
-        var model = v.GetProperty("model").GetString()!;
-        var record = input.GetProperty("record").GetRawText();
-        var history = History(input);
-        var now = OfflineVerifier.ParseTimestamp(input.GetProperty("now").GetString()!);
-        var expected = v.GetProperty("expected");
-        Assert.Equal(Expected(expected, "at_record_time"), OfflineVerifier.NARecordRefusal(model, record, history));
-        Assert.Equal(Expected(expected, "now"), OfflineVerifier.NARecordRefusal(model, record, history, now));
+        Check();
+        receipts.Passed(id);
+
+        void Check()
+        {
+            var v = Vector(id);
+            Assert.Equal("record_vouching", v.GetProperty("kind").GetString());
+            var input = v.GetProperty("input");
+            var model = v.GetProperty("model").GetString()!;
+            var record = input.GetProperty("record").GetRawText();
+            var history = History(input);
+            var now = OfflineVerifier.ParseTimestamp(input.GetProperty("now").GetString()!);
+            var expected = v.GetProperty("expected");
+            Assert.Equal(Expected(expected, "at_record_time"), OfflineVerifier.NARecordRefusal(model, record, history));
+            Assert.Equal(Expected(expected, "now"), OfflineVerifier.NARecordRefusal(model, record, history, now));
+        }
     }
 
     [Fact]

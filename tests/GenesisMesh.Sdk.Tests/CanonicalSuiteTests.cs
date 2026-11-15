@@ -9,7 +9,7 @@ namespace GenesisMesh.Sdk.Tests;
 /// (genesismesh/conformance/generate_vectors.py canonical) and copied here unchanged: input every
 /// implementation reads alike or refuses by reason, and the canonical form of records.
 /// </summary>
-public class CanonicalSuiteTests
+public class CanonicalSuiteTests(ReceiptCollector<CanonicalSuiteTests> receipts) : IClassFixture<ReceiptCollector<CanonicalSuiteTests>>
 {
     private static readonly string SuitePath = Path.Combine(AppContext.BaseDirectory, "testdata", "conformance", "canonical.json");
 
@@ -26,7 +26,7 @@ public class CanonicalSuiteTests
         ["json", "timestamp", "verify_decision", "verify_agreement", "verify_intent"]);
 
     [Fact]
-    public void EveryKindIsRunOrListedAsNotRun() => ConformanceReceipts.Record(Receipt());
+    public void EveryKindIsRunOrListedAsNotRun() => Assert.NotNull(Receipt());
 
     private static List<string> Strings(JsonElement input, string key) =>
         input.GetProperty(key).EnumerateArray().Select(e => e.GetString()!).ToList();
@@ -38,49 +38,55 @@ public class CanonicalSuiteTests
     [MemberData(nameof(VectorIds))]
     public void ReproducesTheReferenceOutcome(string id)
     {
-        var v = Vector(id);
-        var expected = v.GetProperty("expected");
-        var input = v.GetProperty("input");
-        switch (v.GetProperty("kind").GetString())
+        Check();
+        receipts.Passed(id);
+
+        void Check()
         {
-            case "json":
-                string? canonical = null, refused = null;
-                try { canonical = Canonical.FromJson(input.GetString()!); }
-                catch (StrictJsonException e) { refused = e.Reason; }
-                if (expected.TryGetProperty("canonical", out var want)) Assert.Equal(want.GetString(), canonical);
-                else Assert.Equal(expected.GetProperty("refused").GetString(), refused);
-                break;
-            case "timestamp":
-                Assert.Equal(expected.GetProperty("canonical").GetBoolean(), StrictFields.CanonicalTimestamp(input.GetString()!));
-                break;
-            case "verify_decision":
-                {
-                    var r = OfflineVerifier.VerifyBoundaryDecision(input.GetProperty("decision").GetRawText(), new DecisionVerifyOptions
+            var v = Vector(id);
+            var expected = v.GetProperty("expected");
+            var input = v.GetProperty("input");
+            switch (v.GetProperty("kind").GetString())
+            {
+                case "json":
+                    string? canonical = null, refused = null;
+                    try { canonical = Canonical.FromJson(input.GetString()!); }
+                    catch (StrictJsonException e) { refused = e.Reason; }
+                    if (expected.TryGetProperty("canonical", out var want)) Assert.Equal(want.GetString(), canonical);
+                    else Assert.Equal(expected.GetProperty("refused").GetString(), refused);
+                    break;
+                case "timestamp":
+                    Assert.Equal(expected.GetProperty("canonical").GetBoolean(), StrictFields.CanonicalTimestamp(input.GetString()!));
+                    break;
+                case "verify_decision":
                     {
-                        OperatorPublicKeys = Strings(input, "operator_public_keys"),
-                        Now = OfflineVerifier.ParseTimestamp(input.GetProperty("now").GetString()!),
-                    });
-                    Assert.Equal((expected.GetProperty("accepted").GetBoolean(), expected.GetProperty("reason").GetString()), (r.Accepted, r.Reason));
+                        var r = OfflineVerifier.VerifyBoundaryDecision(input.GetProperty("decision").GetRawText(), new DecisionVerifyOptions
+                        {
+                            OperatorPublicKeys = Strings(input, "operator_public_keys"),
+                            Now = OfflineVerifier.ParseTimestamp(input.GetProperty("now").GetString()!),
+                        });
+                        Assert.Equal((expected.GetProperty("accepted").GetBoolean(), expected.GetProperty("reason").GetString()), (r.Accepted, r.Reason));
+                        break;
+                    }
+                case "verify_agreement":
+                    {
+                        var r = OfflineVerifier.VerifyAgreement(input.GetProperty("agreement").GetRawText(),
+                            Strings(input, "offerer_public_keys"), Strings(input, "responder_public_keys"));
+                        Assert.Equal((expected.GetProperty("accepted").GetBoolean(), expected.GetProperty("reason").GetString()), (r.Accepted, r.Reason));
+                        break;
+                    }
+                case "verify_intent":
+                    {
+                        var r = OfflineVerifier.VerifyDataAccessIntent(input.GetProperty("intent").GetRawText(),
+                            input.GetProperty("policy").GetRawText(), Strings(input, "agent_public_keys"),
+                            OfflineVerifier.ParseTimestamp(input.GetProperty("at").GetString()!));
+                        Assert.Equal(expected.GetProperty("detail").GetString(), (r.Violations.Count > 0 ? r.Violations[0].Detail : null));
+                        break;
+                    }
+                default:
+                    Assert.Fail($"unknown kind {v.GetProperty("kind").GetString()}");
                     break;
-                }
-            case "verify_agreement":
-                {
-                    var r = OfflineVerifier.VerifyAgreement(input.GetProperty("agreement").GetRawText(),
-                        Strings(input, "offerer_public_keys"), Strings(input, "responder_public_keys"));
-                    Assert.Equal((expected.GetProperty("accepted").GetBoolean(), expected.GetProperty("reason").GetString()), (r.Accepted, r.Reason));
-                    break;
-                }
-            case "verify_intent":
-                {
-                    var r = OfflineVerifier.VerifyDataAccessIntent(input.GetProperty("intent").GetRawText(),
-                        input.GetProperty("policy").GetRawText(), Strings(input, "agent_public_keys"),
-                        OfflineVerifier.ParseTimestamp(input.GetProperty("at").GetString()!));
-                    Assert.Equal(expected.GetProperty("detail").GetString(), (r.Violations.Count > 0 ? r.Violations[0].Detail : null));
-                    break;
-                }
-            default:
-                Assert.Fail($"unknown kind {v.GetProperty("kind").GetString()}");
-                break;
+            }
         }
     }
 

@@ -19,9 +19,34 @@ internal sealed record ConformanceReceipt(
     IReadOnlyDictionary<string, int> Run, IReadOnlyDictionary<string, int> NotRun);
 
 /// <summary>
+/// The vectors a runner's theory checked: each row calls <see cref="Passed"/> after its assertions, so a row that
+/// failed, was skipped or was filtered out is not counted. When the runner's class is done (xUnit disposes its
+/// class fixture), the receipt is written with what passed, so the core's <c>receipt-check</c> finds any vector
+/// that did not run.
+/// </summary>
+/// <typeparam name="TRunner">The runner, a test class with an <c>internal static Receipt()</c>.</typeparam>
+public sealed class ReceiptCollector<TRunner> : IDisposable
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _passed = new(StringComparer.Ordinal);
+
+    /// <summary>Records that the vector <paramref name="id"/> was checked.</summary>
+    public void Passed(string id) => _passed[id] = true;
+
+    public void Dispose()
+    {
+        var receipt = typeof(TRunner).GetMethod("Receipt",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic,
+            Type.EmptyTypes)?.Invoke(null, null) as ConformanceReceipt
+            ?? throw new InvalidOperationException($"{typeof(TRunner).Name} has no Receipt()");
+        ConformanceReceipts.Record(ConformanceReceipts.Checked(receipt, _passed.Keys.ToList()));
+    }
+}
+
+/// <summary>
 /// Conformance receipts. Each runner of a shared suite lists the kinds it runs and the kinds it does not run; its
 /// <c>EveryKindIsRunOrListedAsNotRun</c> fact checks the lists against the suite file and against the vectors the
-/// runner's theory selects, then records the receipt. When <c>GM_CONFORMANCE_RECEIPTS</c> names a directory, the
+/// runner's theory selects. The theory's rows count themselves in a <see cref="ReceiptCollector{TRunner}"/>, which
+/// records the receipt of the vectors that passed. When <c>GM_CONFORMANCE_RECEIPTS</c> names a directory, the
 /// receipt is written to <c>&lt;dir&gt;/&lt;suite&gt;.&lt;runner&gt;.json</c>, for the core's
 /// <c>gm_contract.py receipt-check</c>; when it is unset, nothing is written.
 /// <para>
@@ -78,6 +103,23 @@ internal static class ConformanceReceipts
             suite, $"{RepoDirectory}/{suite}.json", $"tests/GenesisMesh.Sdk.Tests/{runner.Name}.cs:{method}", runner.Name,
             Count(vectors.Where(v => kindsRun.Contains(v.Kind)).Select(v => v.Kind)),
             Count(vectors.Where(v => !kindsRun.Contains(v.Kind)).Select(v => v.Kind)));
+    }
+
+    /// <summary>
+    /// <paramref name="declared"/> (the runner's <see cref="For"/>) with <c>run</c> counting only the vectors in
+    /// <paramref name="passed"/>: a vector of a kind run that did not pass is in neither count. Every ID passed must
+    /// be a vector of a kind the runner runs.
+    /// </summary>
+    public static ConformanceReceipt Checked(ConformanceReceipt declared, IReadOnlyCollection<string> passed)
+    {
+        using var doc = JsonDocument.Parse(System.IO.File.ReadAllText(SuitePath(declared.Suite)));
+        var kindOf = doc.RootElement.GetProperty("vectors").EnumerateArray()
+            .ToDictionary(v => v.GetProperty("id").GetString()!, KindOf, StringComparer.Ordinal);
+        var kinds = passed.Select(id =>
+            kindOf.TryGetValue(id, out var kind) && declared.Run.ContainsKey(kind)
+                ? kind
+                : throw new InvalidOperationException($"{declared.Suite}: {id} is not a vector this runner runs"));
+        return declared with { Run = Count(kinds) };
     }
 
     private static SortedDictionary<string, int> Count(IEnumerable<string> kinds)

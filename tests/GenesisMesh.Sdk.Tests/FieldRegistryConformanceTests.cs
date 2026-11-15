@@ -12,7 +12,7 @@ namespace GenesisMesh.Sdk.Tests;
 /// (genesismesh/conformance/generate_vectors.py field_registry) and copied here unchanged: the field
 /// registry of signed records and the fields every verifier refuses.
 /// </summary>
-public class FieldRegistryConformanceTests
+public class FieldRegistryConformanceTests(ReceiptCollector<FieldRegistryConformanceTests> receipts) : IClassFixture<ReceiptCollector<FieldRegistryConformanceTests>>
 {
     private static readonly string SuitePath = Path.Combine(AppContext.BaseDirectory, "testdata", "conformance", "field_registry.json");
     private static readonly string InteropPath = Path.Combine(AppContext.BaseDirectory, "testdata", "conformance", "interop.json");
@@ -38,7 +38,7 @@ public class FieldRegistryConformanceTests
         KindsRun, KindsNotRun);
 
     [Fact]
-    public void EveryKindIsRunOrListedAsNotRun() => ConformanceReceipts.Record(Receipt());
+    public void EveryKindIsRunOrListedAsNotRun() => Assert.NotNull(Receipt());
 
     [Fact]
     public void EmbedsTheRegistryOfTheSuite()
@@ -124,53 +124,59 @@ public class FieldRegistryConformanceTests
     [MemberData(nameof(VectorIds))]
     public void ReproducesTheReferenceOutcome(string id)
     {
-        var v = Vector(id);
-        var expected = v.GetProperty("expected");
-        switch (v.GetProperty("kind").GetString())
+        Check();
+        receipts.Passed(id);
+
+        void Check()
         {
-            case "entry_kind":
-                Assert.Equal(expected.GetProperty("known").GetBoolean(),
-                    OfflineVerifier.VerifiedEntryKinds.Contains(v.GetProperty("entry_kind").GetString()));
-                break;
-            case "unknown_fields":
-                var want = expected.GetProperty("unknown_fields").EnumerateArray().Select(e => e.GetString()!).ToList();
-                Assert.Equal(want, StrictFields.UnknownFields(v.GetProperty("model").GetString()!, v.GetProperty("record")));
-                break;
-            case "verify_decision":
-                {
-                    var input = v.GetProperty("input");
-                    var r = OfflineVerifier.VerifyBoundaryDecision(input.GetProperty("decision").GetRawText(), new DecisionVerifyOptions
+            var v = Vector(id);
+            var expected = v.GetProperty("expected");
+            switch (v.GetProperty("kind").GetString())
+            {
+                case "entry_kind":
+                    Assert.Equal(expected.GetProperty("known").GetBoolean(),
+                        OfflineVerifier.VerifiedEntryKinds.Contains(v.GetProperty("entry_kind").GetString()));
+                    break;
+                case "unknown_fields":
+                    var want = expected.GetProperty("unknown_fields").EnumerateArray().Select(e => e.GetString()!).ToList();
+                    Assert.Equal(want, StrictFields.UnknownFields(v.GetProperty("model").GetString()!, v.GetProperty("record")));
+                    break;
+                case "verify_decision":
                     {
-                        OperatorPublicKeys = Strings(input, "operator_public_keys"),
-                        Now = OfflineVerifier.ParseTimestamp(input.GetProperty("now").GetString()!),
-                    });
-                    Assert.Equal((expected.GetProperty("accepted").GetBoolean(), expected.GetProperty("reason").GetString()), (r.Accepted, r.Reason));
-                    break;
-                }
-            case "verify_agreement":
-                {
-                    var input = v.GetProperty("input");
-                    var r = OfflineVerifier.VerifyAgreement(input.GetProperty("agreement").GetRawText(),
-                        Strings(input, "offerer_public_keys"), Strings(input, "responder_public_keys"));
-                    Assert.Equal((expected.GetProperty("accepted").GetBoolean(), expected.GetProperty("reason").GetString()), (r.Accepted, r.Reason));
-                    break;
-                }
-            case "export":
-                {
-                    // 1.9.0: an export verified offline, without executor keys.
-                    var input = v.GetProperty("input");
-                    var r = OfflineVerifier.VerifyEvidenceEvents(OfflineVerifier.ParseExportLines(input.GetProperty("lines").GetString()!),
-                        new EvidenceVerifyOptions
+                        var input = v.GetProperty("input");
+                        var r = OfflineVerifier.VerifyBoundaryDecision(input.GetProperty("decision").GetRawText(), new DecisionVerifyOptions
                         {
-                            NAPublicKeys = input.TryGetProperty("na_public_keys", out _) ? Strings(input, "na_public_keys") : [],
+                            OperatorPublicKeys = Strings(input, "operator_public_keys"),
+                            Now = OfflineVerifier.ParseTimestamp(input.GetProperty("now").GetString()!),
                         });
-                    var failures = expected.GetProperty("failures").EnumerateArray()
-                        .Select(f => (f.GetProperty("store_sequence").GetInt64(), f.GetProperty("reason").GetString())).ToList();
-                    Assert.Equal(failures, r.Failures.Select(f => (f.StoreSequence!.Value, (string?)f.Reason)));
-                    break;
-                }
-            default:
-                throw new InvalidOperationException($"vector kind {v.GetProperty("kind").GetString()} is not run");
+                        Assert.Equal((expected.GetProperty("accepted").GetBoolean(), expected.GetProperty("reason").GetString()), (r.Accepted, r.Reason));
+                        break;
+                    }
+                case "verify_agreement":
+                    {
+                        var input = v.GetProperty("input");
+                        var r = OfflineVerifier.VerifyAgreement(input.GetProperty("agreement").GetRawText(),
+                            Strings(input, "offerer_public_keys"), Strings(input, "responder_public_keys"));
+                        Assert.Equal((expected.GetProperty("accepted").GetBoolean(), expected.GetProperty("reason").GetString()), (r.Accepted, r.Reason));
+                        break;
+                    }
+                case "export":
+                    {
+                        // 1.9.0: an export verified offline, without executor keys.
+                        var input = v.GetProperty("input");
+                        var r = OfflineVerifier.VerifyEvidenceEvents(OfflineVerifier.ParseExportLines(input.GetProperty("lines").GetString()!),
+                            new EvidenceVerifyOptions
+                            {
+                                NAPublicKeys = input.TryGetProperty("na_public_keys", out _) ? Strings(input, "na_public_keys") : [],
+                            });
+                        var failures = expected.GetProperty("failures").EnumerateArray()
+                            .Select(f => (f.GetProperty("store_sequence").GetInt64(), f.GetProperty("reason").GetString())).ToList();
+                        Assert.Equal(failures, r.Failures.Select(f => (f.StoreSequence!.Value, (string?)f.Reason)));
+                        break;
+                    }
+                default:
+                    throw new InvalidOperationException($"vector kind {v.GetProperty("kind").GetString()} is not run");
+            }
         }
     }
 

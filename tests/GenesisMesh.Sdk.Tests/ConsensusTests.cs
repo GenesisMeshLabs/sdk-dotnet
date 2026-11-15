@@ -8,7 +8,7 @@ using Xunit;
 
 namespace GenesisMesh.Tests;
 
-public class ConsensusTests
+public class ConsensusTests(ReceiptCollector<ConsensusTests> receipts) : IClassFixture<ReceiptCollector<ConsensusTests>>
 {
     private static GenesisMeshClient AdminClient(HttpMessageHandler h) =>
         new(new ClientOptions
@@ -141,7 +141,7 @@ public class ConsensusTests
         [ConformanceReceipts.NoKind]);
 
     [Fact]
-    public void EveryKindIsRunOrListedAsNotRun() => ConformanceReceipts.Record(Receipt());
+    public void EveryKindIsRunOrListedAsNotRun() => Assert.NotNull(Receipt());
 
     /// <summary>
     /// Every Python-signed ConsensusProof of the suite deserializes into the typed models, with all
@@ -152,17 +152,23 @@ public class ConsensusTests
     [MemberData(nameof(VectorIds))]
     public void Types_RoundTrip_A_Python_Signed_Proof(string id)
     {
-        using var suite = JsonDocument.Parse(File.ReadAllText(SuitePath));
-        var vector = suite.RootElement.GetProperty("vectors").EnumerateArray().Single(v => v.GetProperty("id").GetString() == id);
-        var original = vector.GetProperty("input").GetProperty("proof");
-        var proof = original.Deserialize<ConsensusProof>()!;
-        Assert.Equal(vector.GetProperty("expected").GetProperty("vote_count").GetInt32(), proof.Votes.Count);
-        Assert.All(proof.Votes, v =>
+        Check();
+        receipts.Passed(id);
+
+        void Check()
         {
-            Assert.NotNull(v.ContextDigest);
-            Assert.Equal(JsonValueKind.Object, v.Signature.ValueKind);
-        });
-        Assert.Equal(Canonical.Of(original), Canonical.FromJson(JsonSerializer.Serialize(proof)));
+            using var suite = JsonDocument.Parse(File.ReadAllText(SuitePath));
+            var vector = suite.RootElement.GetProperty("vectors").EnumerateArray().Single(v => v.GetProperty("id").GetString() == id);
+            var original = vector.GetProperty("input").GetProperty("proof");
+            var proof = original.Deserialize<ConsensusProof>()!;
+            Assert.Equal(vector.GetProperty("expected").GetProperty("vote_count").GetInt32(), proof.Votes.Count);
+            Assert.All(proof.Votes, v =>
+            {
+                Assert.NotNull(v.ContextDigest);
+                Assert.Equal(JsonValueKind.Object, v.Signature.ValueKind);
+            });
+            Assert.Equal(Canonical.Of(original), Canonical.FromJson(JsonSerializer.Serialize(proof)));
+        }
     }
 
     [Fact]

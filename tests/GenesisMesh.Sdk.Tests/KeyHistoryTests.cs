@@ -17,7 +17,7 @@ namespace GenesisMesh.Sdk.Tests;
 /// check, keys placed by registry records, report cells and audit packs (valid and refused): every vector runs.
 /// Then decisions and agreements signed before and after a succession built here.
 /// </summary>
-public class KeyHistoryTests
+public class KeyHistoryTests(ReceiptCollector<KeyHistoryTests> receipts) : IClassFixture<ReceiptCollector<KeyHistoryTests>>
 {
     private static readonly string SuitePath = Path.Combine(AppContext.BaseDirectory, "testdata", "conformance", "audit.json");
     private static readonly string InteropPath = Path.Combine(AppContext.BaseDirectory, "testdata", "conformance", "interop.json");
@@ -84,199 +84,205 @@ public class KeyHistoryTests
         "audit", typeof(KeyHistoryTests), nameof(ReproducesTheReferenceOutcome), VectorIds(), KindsRun, KindsNotRun);
 
     [Fact]
-    public void EveryKindIsRunOrListedAsNotRun() => ConformanceReceipts.Record(Receipt());
+    public void EveryKindIsRunOrListedAsNotRun() => Assert.NotNull(Receipt());
 
     [Theory]
     [MemberData(nameof(VectorIds))]
     public void ReproducesTheReferenceOutcome(string id)
     {
-        var v = Vector(id);
-        object got;
-        switch (v.GetProperty("kind").GetString())
+        Check();
+        receipts.Passed(id);
+
+        void Check()
         {
-            case "canonical_form":
-                {
-                    var body = OfflineVerifier.ReceivedCanonical(v.GetProperty("model").GetString()!, v.GetProperty("record"));
-                    got = new Dictionary<string, object>
+            var v = Vector(id);
+            object got;
+            switch (v.GetProperty("kind").GetString())
+            {
+                case "canonical_form":
                     {
-                        ["canonical"] = body,
-                        ["digest"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(body))).ToLowerInvariant(),
-                    };
-                    break;
-                }
-            case "key_history":
-                {
-                    var input = v.GetProperty("input");
-                    var r = OfflineVerifier.VerifyKeyHistory(input.GetProperty("genesis").GetRawText(),
-                        input.GetProperty("successions").GetRawText(), input.GetProperty("root_public_key").GetString()!);
-                    got = new Dictionary<string, object>
-                    {
-                        ["verified"] = r.Verified,
-                        ["failures"] = r.Verified ? new List<object>()
-                            : new List<object> { new Dictionary<string, object?> { ["key_sequence"] = r.KeySequence, ["reason"] = r.Reason } },
-                        ["keys"] = KeyDicts(r.History),
-                    };
-                    break;
-                }
-            case "key_at":
-                {
-                    var input = v.GetProperty("input");
-                    got = new Dictionary<string, object>
-                    {
-                        ["keys"] = HistoryOf(input).KeysAt(OfflineVerifier.ParseTimestamp(input.GetProperty("at").GetString()!)),
-                    };
-                    break;
-                }
-            case "decision_at_record_time":
-                {
-                    var input = v.GetProperty("input");
-                    var history = HistoryOf(input);
-                    var decision = input.GetProperty("decision").GetRawText();
-                    got = new Dictionary<string, object>
-                    {
-                        ["at_record_time"] = OfflineVerifier.VerifyBoundaryDecision(decision,
-                            new DecisionVerifyOptions { KeyHistory = history, AtRecordTime = true }).Reason,
-                        ["now"] = OfflineVerifier.VerifyBoundaryDecision(decision, new DecisionVerifyOptions
+                        var body = OfflineVerifier.ReceivedCanonical(v.GetProperty("model").GetString()!, v.GetProperty("record"));
+                        got = new Dictionary<string, object>
                         {
-                            KeyHistory = history,
-                            Now = OfflineVerifier.ParseTimestamp(input.GetProperty("now").GetString()!),
-                        }).Reason,
-                    };
-                    break;
-                }
-            case "verify_export":
-            case "verify_range":
-                {
-                    var input = v.GetProperty("input");
-                    var range = v.GetProperty("kind").GetString() == "verify_range";
-                    var r = OfflineVerifier.VerifyEvidenceEvents(OfflineVerifier.ParseExportLines(input.GetProperty("lines").GetString()!),
-                        new EvidenceVerifyOptions
-                        {
-                            KeyHistory = HistoryOf(input),
-                            ExecutorKeys = input.GetProperty("executor_keys").Deserialize<List<ExecutorKeyRecord>>()!,
-                            Prior = range ? OfflineVerifier.ParseExportLines(input.GetProperty("cited_lines").GetString()!) : null,
-                        });
-                    static List<Dictionary<string, object?>> Found(IEnumerable<EvidenceVerificationFailure> found) =>
-                        found.Select(f => new Dictionary<string, object?> { ["store_sequence"] = f.StoreSequence, ["reason"] = f.Reason }).ToList();
-                    got = range
-                        ? new Dictionary<string, object> { ["failures"] = Found(r.Failures) }
-                        : new Dictionary<string, object> { ["failures"] = Found(r.Failures), ["warnings"] = Found(r.Warnings ?? []) };
-                    break;
-                }
-            case "verify_anchors":
-                {
-                    var input = v.GetProperty("input");
-                    var r = OfflineVerifier.VerifyStoreAnchors(OfflineVerifier.ParseAnchors(input.GetProperty("anchors").GetRawText()),
-                        new AnchorVerifyOptions
-                        {
-                            KeyHistory = HistoryOf(input),
-                            SovereignId = input.GetProperty("genesis").GetProperty("network_name").GetString(),
-                        });
-                    got = new Dictionary<string, object>
-                    {
-                        ["failures"] = r.Failures.Select(f => new Dictionary<string, object?> { ["anchor_sequence"] = f.AnchorSequence, ["reason"] = f.Reason }).ToList(),
-                    };
-                    break;
-                }
-            case "changes_file":
-                {
-                    var input = v.GetProperty("input");
-                    try
-                    {
-                        var changes = OfflineVerifier.ParseChanges(input.GetProperty("text").GetString()!, input.GetProperty("csv").GetBoolean());
-                        got = new Dictionary<string, object> { ["refused"] = false, ["changes"] = changes };
+                            ["canonical"] = body,
+                            ["digest"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(body))).ToLowerInvariant(),
+                        };
+                        break;
                     }
-                    catch (FormatException)
+                case "key_history":
                     {
-                        got = new Dictionary<string, object> { ["refused"] = true };
+                        var input = v.GetProperty("input");
+                        var r = OfflineVerifier.VerifyKeyHistory(input.GetProperty("genesis").GetRawText(),
+                            input.GetProperty("successions").GetRawText(), input.GetProperty("root_public_key").GetString()!);
+                        got = new Dictionary<string, object>
+                        {
+                            ["verified"] = r.Verified,
+                            ["failures"] = r.Verified ? new List<object>()
+                                : new List<object> { new Dictionary<string, object?> { ["key_sequence"] = r.KeySequence, ["reason"] = r.Reason } },
+                            ["keys"] = KeyDicts(r.History),
+                        };
+                        break;
                     }
-                    break;
-                }
-            case "completeness":
-                {
-                    var input = v.GetProperty("input");
-                    var period = input.GetProperty("period");
-                    var report = OfflineVerifier.CheckCompleteness(ChangesOf(input.GetProperty("changes")),
-                        OfflineVerifier.ParseExportLines(input.GetProperty("lines").GetString()!), [],
-                        new CompletenessOptions
+                case "key_at":
+                    {
+                        var input = v.GetProperty("input");
+                        got = new Dictionary<string, object>
                         {
-                            From = DateTimeOffset.Parse(period[0].GetString()!, CultureInfo.InvariantCulture),
-                            To = DateTimeOffset.Parse(period[1].GetString()!, CultureInfo.InvariantCulture),
-                            Tolerance = TimeSpan.FromSeconds(input.GetProperty("tolerance_seconds").GetInt32()),
+                            ["keys"] = HistoryOf(input).KeysAt(OfflineVerifier.ParseTimestamp(input.GetProperty("at").GetString()!)),
+                        };
+                        break;
+                    }
+                case "decision_at_record_time":
+                    {
+                        var input = v.GetProperty("input");
+                        var history = HistoryOf(input);
+                        var decision = input.GetProperty("decision").GetRawText();
+                        got = new Dictionary<string, object>
+                        {
+                            ["at_record_time"] = OfflineVerifier.VerifyBoundaryDecision(decision,
+                                new DecisionVerifyOptions { KeyHistory = history, AtRecordTime = true }).Reason,
+                            ["now"] = OfflineVerifier.VerifyBoundaryDecision(decision, new DecisionVerifyOptions
+                            {
+                                KeyHistory = history,
+                                Now = OfflineVerifier.ParseTimestamp(input.GetProperty("now").GetString()!),
+                            }).Reason,
+                        };
+                        break;
+                    }
+                case "verify_export":
+                case "verify_range":
+                    {
+                        var input = v.GetProperty("input");
+                        var range = v.GetProperty("kind").GetString() == "verify_range";
+                        var r = OfflineVerifier.VerifyEvidenceEvents(OfflineVerifier.ParseExportLines(input.GetProperty("lines").GetString()!),
+                            new EvidenceVerifyOptions
+                            {
+                                KeyHistory = HistoryOf(input),
+                                ExecutorKeys = input.GetProperty("executor_keys").Deserialize<List<ExecutorKeyRecord>>()!,
+                                Prior = range ? OfflineVerifier.ParseExportLines(input.GetProperty("cited_lines").GetString()!) : null,
+                            });
+                        static List<Dictionary<string, object?>> Found(IEnumerable<EvidenceVerificationFailure> found) =>
+                            found.Select(f => new Dictionary<string, object?> { ["store_sequence"] = f.StoreSequence, ["reason"] = f.Reason }).ToList();
+                        got = range
+                            ? new Dictionary<string, object> { ["failures"] = Found(r.Failures) }
+                            : new Dictionary<string, object> { ["failures"] = Found(r.Failures), ["warnings"] = Found(r.Warnings ?? []) };
+                        break;
+                    }
+                case "verify_anchors":
+                    {
+                        var input = v.GetProperty("input");
+                        var r = OfflineVerifier.VerifyStoreAnchors(OfflineVerifier.ParseAnchors(input.GetProperty("anchors").GetRawText()),
+                            new AnchorVerifyOptions
+                            {
+                                KeyHistory = HistoryOf(input),
+                                SovereignId = input.GetProperty("genesis").GetProperty("network_name").GetString(),
+                            });
+                        got = new Dictionary<string, object>
+                        {
+                            ["failures"] = r.Failures.Select(f => new Dictionary<string, object?> { ["anchor_sequence"] = f.AnchorSequence, ["reason"] = f.Reason }).ToList(),
+                        };
+                        break;
+                    }
+                case "changes_file":
+                    {
+                        var input = v.GetProperty("input");
+                        try
+                        {
+                            var changes = OfflineVerifier.ParseChanges(input.GetProperty("text").GetString()!, input.GetProperty("csv").GetBoolean());
+                            got = new Dictionary<string, object> { ["refused"] = false, ["changes"] = changes };
+                        }
+                        catch (FormatException)
+                        {
+                            got = new Dictionary<string, object> { ["refused"] = true };
+                        }
+                        break;
+                    }
+                case "completeness":
+                    {
+                        var input = v.GetProperty("input");
+                        var period = input.GetProperty("period");
+                        var report = OfflineVerifier.CheckCompleteness(ChangesOf(input.GetProperty("changes")),
+                            OfflineVerifier.ParseExportLines(input.GetProperty("lines").GetString()!), [],
+                            new CompletenessOptions
+                            {
+                                From = DateTimeOffset.Parse(period[0].GetString()!, CultureInfo.InvariantCulture),
+                                To = DateTimeOffset.Parse(period[1].GetString()!, CultureInfo.InvariantCulture),
+                                Tolerance = TimeSpan.FromSeconds(input.GetProperty("tolerance_seconds").GetInt32()),
+                            });
+                        got = new Dictionary<string, object>
+                        {
+                            ["pairs"] = report.Pairs.Select(p => new object[] { p.Change, p.RecordId, p.MatchedBy }).ToList(),
+                            ["unmatched_changes"] = report.UnmatchedChanges.Select(c => c.Index).ToList(),
+                            ["outside_period"] = report.OutsidePeriod.Select(c => c.Index).ToList(),
+                            ["duplicate_changes"] = report.DuplicateChanges.Select(c => c.Index).ToList(),
+                            ["unmatched_records"] = report.UnmatchedRecords.Select(r => r.RecordId).ToList(),
+                        };
+                        break;
+                    }
+                case "registry_keys":
+                    {
+                        var input = v.GetProperty("input");
+                        static string? At(string? value) => value is { Length: > 0 } ? Canonical.Timestamp(OfflineVerifier.ParseTimestamp(value)) : null;
+                        var placed = OfflineVerifier.RegistryKeys(OfflineVerifier.ParseExportLines(input.GetProperty("lines").GetString()!), HistoryOf(input));
+                        got = new Dictionary<string, object>
+                        {
+                            ["keys"] = placed.Values.OrderBy(k => k.KeyId, StringComparer.Ordinal).Select(k => new Dictionary<string, object?>
+                            {
+                                ["key_id"] = k.KeyId,
+                                ["public_key"] = k.PublicKey,
+                                ["role"] = k.Role,
+                                ["registered_sequence"] = k.RegisteredSequence,
+                                ["registered_at"] = At(k.RegisteredAtTime),
+                                ["retired_sequence"] = k.RetiredSequence,
+                                ["retired_at"] = At(k.RetiredAtTime),
+                            }).ToList(),
+                        };
+                        break;
+                    }
+                case "report_cell":
+                    got = new Dictionary<string, object>
+                    {
+                        ["cells"] = v.GetProperty("input").GetProperty("values").EnumerateArray().Select(x => OfflineVerifier.ReportCell(x)).ToList(),
+                    };
+                    break;
+                case "pack":
+                    {
+                        var input = v.GetProperty("input");
+                        var files = input.GetProperty("files").EnumerateObject().ToDictionary(f => f.Name, f => Encoding.UTF8.GetBytes(f.Value.GetString()!));
+                        var r = OfflineVerifier.VerifyAuditPack(files, new VerifyAuditPackOptions
+                        {
+                            RootPublicKey = input.GetProperty("root_public_key").GetString()!,
+                            HeldAnchors = Given(input, "held_anchors", JsonValueKind.Array, out var held) ? OfflineVerifier.ParseAnchors(held.GetRawText()) : null,
+                            Changes = Given(input, "changes", JsonValueKind.Array, out var rows) ? ChangesOf(rows) : null,
+                            Period = Given(input, "period", JsonValueKind.Array, out var asked)
+                                ? (DateTimeOffset.Parse(asked[0].GetString()!, CultureInfo.InvariantCulture), DateTimeOffset.Parse(asked[1].GetString()!, CultureInfo.InvariantCulture))
+                                : null,
+                            PriorEntries = Given(input, "prior_entries", JsonValueKind.Object, out var prior)
+                                ? prior.EnumerateObject().ToDictionary(e => long.Parse(e.Name, CultureInfo.InvariantCulture), e => e.Value.GetString()!)
+                                : null,
                         });
-                    got = new Dictionary<string, object>
-                    {
-                        ["pairs"] = report.Pairs.Select(p => new object[] { p.Change, p.RecordId, p.MatchedBy }).ToList(),
-                        ["unmatched_changes"] = report.UnmatchedChanges.Select(c => c.Index).ToList(),
-                        ["outside_period"] = report.OutsidePeriod.Select(c => c.Index).ToList(),
-                        ["duplicate_changes"] = report.DuplicateChanges.Select(c => c.Index).ToList(),
-                        ["unmatched_records"] = report.UnmatchedRecords.Select(r => r.RecordId).ToList(),
-                    };
-                    break;
-                }
-            case "registry_keys":
-                {
-                    var input = v.GetProperty("input");
-                    static string? At(string? value) => value is { Length: > 0 } ? Canonical.Timestamp(OfflineVerifier.ParseTimestamp(value)) : null;
-                    var placed = OfflineVerifier.RegistryKeys(OfflineVerifier.ParseExportLines(input.GetProperty("lines").GetString()!), HistoryOf(input));
-                    got = new Dictionary<string, object>
-                    {
-                        ["keys"] = placed.Values.OrderBy(k => k.KeyId, StringComparer.Ordinal).Select(k => new Dictionary<string, object?>
+                        var output = new Dictionary<string, object>
                         {
-                            ["key_id"] = k.KeyId,
-                            ["public_key"] = k.PublicKey,
-                            ["role"] = k.Role,
-                            ["registered_sequence"] = k.RegisteredSequence,
-                            ["registered_at"] = At(k.RegisteredAtTime),
-                            ["retired_sequence"] = k.RetiredSequence,
-                            ["retired_at"] = At(k.RetiredAtTime),
-                        }).ToList(),
+                            ["verified"] = r.Verified,
+                            ["reasons"] = OfflineVerifier.PackReasons(r),
+                            ["warnings"] = r.Warnings.Select(w => w.Reason).Distinct().Order(StringComparer.Ordinal).ToList(),
+                        };
+                        if (r.Completeness is { } report) output["unmatched_changes"] = report.UnmatchedChanges.Select(c => c.Index).ToList();
+                        if (r.Period is { } covered) output["period"] = new Dictionary<string, string> { ["from"] = covered.From, ["until"] = covered.Until };
+                        got = output;
+                        break;
+                    }
+                case "record_time":
+                    got = new Dictionary<string, object?>
+                    {
+                        ["field"] = NAKeyHistory.RecordTimeFields.TryGetValue(v.GetProperty("model").GetString()!, out var f) ? f : null,
                     };
                     break;
-                }
-            case "report_cell":
-                got = new Dictionary<string, object>
-                {
-                    ["cells"] = v.GetProperty("input").GetProperty("values").EnumerateArray().Select(x => OfflineVerifier.ReportCell(x)).ToList(),
-                };
-                break;
-            case "pack":
-                {
-                    var input = v.GetProperty("input");
-                    var files = input.GetProperty("files").EnumerateObject().ToDictionary(f => f.Name, f => Encoding.UTF8.GetBytes(f.Value.GetString()!));
-                    var r = OfflineVerifier.VerifyAuditPack(files, new VerifyAuditPackOptions
-                    {
-                        RootPublicKey = input.GetProperty("root_public_key").GetString()!,
-                        HeldAnchors = Given(input, "held_anchors", JsonValueKind.Array, out var held) ? OfflineVerifier.ParseAnchors(held.GetRawText()) : null,
-                        Changes = Given(input, "changes", JsonValueKind.Array, out var rows) ? ChangesOf(rows) : null,
-                        Period = Given(input, "period", JsonValueKind.Array, out var asked)
-                            ? (DateTimeOffset.Parse(asked[0].GetString()!, CultureInfo.InvariantCulture), DateTimeOffset.Parse(asked[1].GetString()!, CultureInfo.InvariantCulture))
-                            : null,
-                        PriorEntries = Given(input, "prior_entries", JsonValueKind.Object, out var prior)
-                            ? prior.EnumerateObject().ToDictionary(e => long.Parse(e.Name, CultureInfo.InvariantCulture), e => e.Value.GetString()!)
-                            : null,
-                    });
-                    var output = new Dictionary<string, object>
-                    {
-                        ["verified"] = r.Verified,
-                        ["reasons"] = OfflineVerifier.PackReasons(r),
-                        ["warnings"] = r.Warnings.Select(w => w.Reason).Distinct().Order(StringComparer.Ordinal).ToList(),
-                    };
-                    if (r.Completeness is { } report) output["unmatched_changes"] = report.UnmatchedChanges.Select(c => c.Index).ToList();
-                    if (r.Period is { } covered) output["period"] = new Dictionary<string, string> { ["from"] = covered.From, ["until"] = covered.Until };
-                    got = output;
-                    break;
-                }
-            case "record_time":
-                got = new Dictionary<string, object?>
-                {
-                    ["field"] = NAKeyHistory.RecordTimeFields.TryGetValue(v.GetProperty("model").GetString()!, out var f) ? f : null,
-                };
-                break;
-            default:
-                throw new InvalidOperationException($"vector kind {v.GetProperty("kind").GetString()} is not run");
+                default:
+                    throw new InvalidOperationException($"vector kind {v.GetProperty("kind").GetString()} is not run");
+            }
+            Assert.Equal(Canonical.FromJson(v.GetProperty("expected").GetRawText()), Canonical.FromJson(JsonSerializer.Serialize(got)));
         }
-        Assert.Equal(Canonical.FromJson(v.GetProperty("expected").GetRawText()), Canonical.FromJson(JsonSerializer.Serialize(got)));
     }
 
     // ── a succession built and signed here ─────────────────────────────────

@@ -15,7 +15,7 @@ namespace GenesisMesh.Sdk.Tests;
 /// Envelopes, issuance, uses and evidence exports are checked by the core and the TypeScript and Rust SDKs. Then a
 /// grant's NA signature against a key history.
 /// </summary>
-public class GrantsTests
+public class GrantsTests(ReceiptCollector<GrantsTests> receipts) : IClassFixture<ReceiptCollector<GrantsTests>>
 {
     private static readonly string SuitePath = Path.Combine(AppContext.BaseDirectory, "testdata", "conformance", "grants.json");
     private static readonly HashSet<string> KindsRun = new() { "canonical_form", "verify_record", "envelope_parameter", "envelope", "use", "verify_export" };
@@ -40,49 +40,55 @@ public class GrantsTests
         "grants", typeof(GrantsTests), nameof(ReproducesTheReferenceOutcome), VectorIds(), KindsRun, KindsNotRun);
 
     [Fact]
-    public void EveryKindIsRunOrListedAsNotRun() => ConformanceReceipts.Record(Receipt());
+    public void EveryKindIsRunOrListedAsNotRun() => Assert.NotNull(Receipt());
 
     [Theory]
     [MemberData(nameof(VectorIds))]
     public void ReproducesTheReferenceOutcome(string id)
     {
-        var v = Vector(id);
-        var kind = v.GetProperty("kind").GetString();
-        if (kind == "verify_export")
+        Check();
+        receipts.Passed(id);
+
+        void Check()
         {
-            Assert.Equal(Canonical.FromJson(v.GetProperty("expected").GetRawText()), Canonical.FromJson(ExportOutcome(v.GetProperty("input"))));
-            return;
-        }
-        if (kind is "envelope_parameter" or "envelope" or "use")
-        {
-            Assert.Equal(Canonical.FromJson(v.GetProperty("expected").GetRawText()), Canonical.FromJson(RuleOutcome(kind, v.GetProperty("input"))));
-            return;
-        }
-        var model = v.GetProperty("model").GetString()!;
-        var record = v.GetProperty("record");
-        object got;
-        switch (kind)
-        {
-            case "canonical_form":
-                {
-                    var body = OfflineVerifier.ReceivedCanonical(model, record);
+            var v = Vector(id);
+            var kind = v.GetProperty("kind").GetString();
+            if (kind == "verify_export")
+            {
+                Assert.Equal(Canonical.FromJson(v.GetProperty("expected").GetRawText()), Canonical.FromJson(ExportOutcome(v.GetProperty("input"))));
+                return;
+            }
+            if (kind is "envelope_parameter" or "envelope" or "use")
+            {
+                Assert.Equal(Canonical.FromJson(v.GetProperty("expected").GetRawText()), Canonical.FromJson(RuleOutcome(kind, v.GetProperty("input"))));
+                return;
+            }
+            var model = v.GetProperty("model").GetString()!;
+            var record = v.GetProperty("record");
+            object got;
+            switch (kind)
+            {
+                case "canonical_form":
+                    {
+                        var body = OfflineVerifier.ReceivedCanonical(model, record);
+                        got = new Dictionary<string, object>
+                        {
+                            ["canonical"] = body,
+                            ["digest"] = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body))).ToLowerInvariant(),
+                        };
+                        break;
+                    }
+                case "verify_record":
                     got = new Dictionary<string, object>
                     {
-                        ["canonical"] = body,
-                        ["digest"] = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body))).ToLowerInvariant(),
+                        ["valid"] = OfflineVerifier.SignedAsReceived(model, record, new[] { v.GetProperty("public_key").GetString()! }),
                     };
                     break;
-                }
-            case "verify_record":
-                got = new Dictionary<string, object>
-                {
-                    ["valid"] = OfflineVerifier.SignedAsReceived(model, record, new[] { v.GetProperty("public_key").GetString()! }),
-                };
-                break;
-            default:
-                throw new InvalidOperationException($"vector kind {v.GetProperty("kind").GetString()} is not run");
+                default:
+                    throw new InvalidOperationException($"vector kind {v.GetProperty("kind").GetString()} is not run");
+            }
+            Assert.Equal(Canonical.FromJson(v.GetProperty("expected").GetRawText()), Canonical.FromJson(JsonSerializer.Serialize(got)));
         }
-        Assert.Equal(Canonical.FromJson(v.GetProperty("expected").GetRawText()), Canonical.FromJson(JsonSerializer.Serialize(got)));
     }
 
     /// <summary>

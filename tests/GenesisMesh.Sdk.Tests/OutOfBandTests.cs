@@ -14,7 +14,7 @@ namespace GenesisMesh.Sdk.Tests;
 /// Python reference and copied here unchanged; observations and break-glass records signed as the reference signs them;
 /// the metadata guard; and the store calls that submit, judge and list them, and manage operator-key holders.
 /// </summary>
-public class OutOfBandTests
+public class OutOfBandTests(ReceiptCollector<OutOfBandTests> receipts) : IClassFixture<ReceiptCollector<OutOfBandTests>>
 {
     private static readonly string SuitePath = Path.Combine(AppContext.BaseDirectory, "testdata", "conformance", "out_of_band.json");
     private static readonly HashSet<string> KindsRun = new() { "canonical_form", "verify_record", "metadata_problem", "verify_export" };
@@ -43,38 +43,44 @@ public class OutOfBandTests
         "out_of_band", typeof(OutOfBandTests), nameof(ReproducesTheReferenceOutcome), VectorIds(), KindsRun, KindsNotRun);
 
     [Fact]
-    public void EveryKindIsRunOrListedAsNotRun() => ConformanceReceipts.Record(Receipt());
+    public void EveryKindIsRunOrListedAsNotRun() => Assert.NotNull(Receipt());
 
     [Theory]
     [MemberData(nameof(VectorIds))]
     public void ReproducesTheReferenceOutcome(string id)
     {
-        var v = Vector(id);
-        var expected = v.GetProperty("expected");
-        var kind = v.GetProperty("kind").GetString();
-        if (kind == "verify_export")
+        Check();
+        receipts.Passed(id);
+
+        void Check()
         {
-            VerifiesTheExport(v.GetProperty("input"), expected);
-            return;
-        }
-        var record = v.GetProperty("record").GetRawText();
-        switch (kind)
-        {
-            case "canonical_form":
-                Assert.Equal(expected.GetProperty("canonical").GetString(), OfflineVerifier.OutOfBandCanonical(record));
-                Assert.Equal(expected.GetProperty("digest").GetString(), OfflineVerifier.OutOfBandDigest(record));
-                break;
-            case "verify_record":
-                Assert.Equal(expected.GetProperty("valid").GetBoolean(),
-                    OfflineVerifier.VerifyOutOfBandRecord(record, [v.GetProperty("public_key").GetString()!]));
-                break;
-            default:
-                var problem = v.GetProperty("record_kind").GetString() == "observation"
-                    ? EvidenceMetadata.ObservationProblem(JsonSerializer.Deserialize<ObservationRecord>(record)!)
-                    : EvidenceMetadata.BreakGlassProblem(JsonSerializer.Deserialize<BreakGlassRecord>(record)!);
-                var want = expected.GetProperty("problem");
-                Assert.Equal(want.ValueKind == JsonValueKind.Null ? null : want.GetString(), problem);
-                break;
+            var v = Vector(id);
+            var expected = v.GetProperty("expected");
+            var kind = v.GetProperty("kind").GetString();
+            if (kind == "verify_export")
+            {
+                VerifiesTheExport(v.GetProperty("input"), expected);
+                return;
+            }
+            var record = v.GetProperty("record").GetRawText();
+            switch (kind)
+            {
+                case "canonical_form":
+                    Assert.Equal(expected.GetProperty("canonical").GetString(), OfflineVerifier.OutOfBandCanonical(record));
+                    Assert.Equal(expected.GetProperty("digest").GetString(), OfflineVerifier.OutOfBandDigest(record));
+                    break;
+                case "verify_record":
+                    Assert.Equal(expected.GetProperty("valid").GetBoolean(),
+                        OfflineVerifier.VerifyOutOfBandRecord(record, [v.GetProperty("public_key").GetString()!]));
+                    break;
+                default:
+                    var problem = v.GetProperty("record_kind").GetString() == "observation"
+                        ? EvidenceMetadata.ObservationProblem(JsonSerializer.Deserialize<ObservationRecord>(record)!)
+                        : EvidenceMetadata.BreakGlassProblem(JsonSerializer.Deserialize<BreakGlassRecord>(record)!);
+                    var want = expected.GetProperty("problem");
+                    Assert.Equal(want.ValueKind == JsonValueKind.Null ? null : want.GetString(), problem);
+                    break;
+            }
         }
     }
 
