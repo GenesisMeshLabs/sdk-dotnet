@@ -1949,6 +1949,26 @@ public sealed class NAHealth
     /// <summary>The evidence store's mode, such as <c>on</c> or <c>off</c>.</summary>
     [JsonPropertyName("evidence_store")]
     public string EvidenceStore { get; set; } = "";
+
+    /// <summary>
+    /// The contract bundle the NA was built with (1.11.0): its version and <c>contract_digest</c>. When this SDK
+    /// refuses a record with an unknown field, the two say which contract the NA speaks. Null from an older NA.
+    /// </summary>
+    [JsonPropertyName("contract_bundle")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NAContractBundle? ContractBundle { get; set; }
+}
+
+/// <summary>The contract bundle an NA reports in GET /health (<see cref="NAHealth.ContractBundle"/>, 1.11.0).</summary>
+public sealed class NAContractBundle
+{
+    /// <summary>The bundle's version: the core release it was published with.</summary>
+    [JsonPropertyName("bundle_version")]
+    public string BundleVersion { get; set; } = "";
+
+    /// <summary>The digest of the contract itself (<c>sha256:</c>…): two bundles with the same digest carry the same contract.</summary>
+    [JsonPropertyName("contract_digest")]
+    public string ContractDigest { get; set; } = "";
 }
 
 /// <summary>The readiness of one configured endpoint (<see cref="HealthClient.Endpoints"/>).</summary>
