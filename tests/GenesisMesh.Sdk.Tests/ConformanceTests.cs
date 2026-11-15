@@ -9,7 +9,7 @@ namespace GenesisMesh.Sdk.Tests;
 /// (genesismesh/conformance/generate_vectors.py interop) and copied here unchanged.
 /// Every vector must produce exactly the reference outcome.
 /// </summary>
-public class ConformanceTests
+public class ConformanceTests(ReceiptCollector<ConformanceTests> receipts) : IClassFixture<ReceiptCollector<ConformanceTests>>
 {
     private static readonly string VectorsPath = Path.Combine(AppContext.BaseDirectory, "testdata", "conformance", "interop.json");
 
@@ -33,61 +33,67 @@ public class ConformanceTests
     [MemberData(nameof(VectorIds))]
     public void ReproducesTheReferenceOutcome(string id)
     {
-        var v = Vector(id);
-        var input = v.GetProperty("input");
-        var expected = v.GetProperty("expected");
-        switch (v.GetProperty("kind").GetString())
+        Check();
+        receipts.Passed(id);
+
+        void Check()
         {
-            case "canonical_json":
-                Assert.Equal(expected.GetProperty("canonical").GetString(), Canonical.FromJson(input.GetProperty("json").GetString()!));
-                break;
-            case "agreement":
-                {
-                    var digest = input.TryGetProperty("expected_graph_digest", out var g) ? g.GetString() : null;
-                    var r = OfflineVerifier.VerifyAgreement(input.GetProperty("agreement").GetRawText(),
-                        Strings(input, "offerer_public_keys"), Strings(input, "responder_public_keys"), digest);
-                    Assert.Equal(expected.GetProperty("accepted").GetBoolean(), r.Accepted);
-                    Assert.Equal(expected.GetProperty("reason").GetString(), r.Reason);
+            var v = Vector(id);
+            var input = v.GetProperty("input");
+            var expected = v.GetProperty("expected");
+            switch (v.GetProperty("kind").GetString())
+            {
+                case "canonical_json":
+                    Assert.Equal(expected.GetProperty("canonical").GetString(), Canonical.FromJson(input.GetProperty("json").GetString()!));
                     break;
-                }
-            case "boundary_decision":
-                {
-                    var options = new DecisionVerifyOptions
+                case "agreement":
                     {
-                        OperatorPublicKeys = Strings(input, "operator_public_keys"),
-                        Now = OfflineVerifier.ParseTimestamp(input.GetProperty("now").GetString()!),
-                        ExpectedPolicies = input.TryGetProperty("expected_policies", out var ps)
-                            ? ps.EnumerateArray().Select(p => p.GetRawText()).ToList() : null,
-                        ExpectedAttestation = input.TryGetProperty("expected_attestation", out var a) ? a.GetRawText() : null,
-                        ExpectedRequesterKeyId = input.TryGetProperty("expected_requester_key_id", out var rk) ? rk.GetString() : null,
-                        ExpectedPolicyIds = input.TryGetProperty("expected_policy_ids", out var ids)
-                            ? ids.EnumerateArray().Select(i => i.GetString()!).ToList() : null,
-                    };
-                    var r = OfflineVerifier.VerifyBoundaryDecision(input.GetProperty("decision").GetRawText(), options);
-                    Assert.Equal(expected.GetProperty("accepted").GetBoolean(), r.Accepted);
-                    Assert.Equal(expected.GetProperty("reason").GetString(), r.Reason);
-                    Assert.Equal(expected.GetProperty("authorized").GetBoolean(), r.Authorized);
+                        var digest = input.TryGetProperty("expected_graph_digest", out var g) ? g.GetString() : null;
+                        var r = OfflineVerifier.VerifyAgreement(input.GetProperty("agreement").GetRawText(),
+                            Strings(input, "offerer_public_keys"), Strings(input, "responder_public_keys"), digest);
+                        Assert.Equal(expected.GetProperty("accepted").GetBoolean(), r.Accepted);
+                        Assert.Equal(expected.GetProperty("reason").GetString(), r.Reason);
+                        break;
+                    }
+                case "boundary_decision":
+                    {
+                        var options = new DecisionVerifyOptions
+                        {
+                            OperatorPublicKeys = Strings(input, "operator_public_keys"),
+                            Now = OfflineVerifier.ParseTimestamp(input.GetProperty("now").GetString()!),
+                            ExpectedPolicies = input.TryGetProperty("expected_policies", out var ps)
+                                ? ps.EnumerateArray().Select(p => p.GetRawText()).ToList() : null,
+                            ExpectedAttestation = input.TryGetProperty("expected_attestation", out var a) ? a.GetRawText() : null,
+                            ExpectedRequesterKeyId = input.TryGetProperty("expected_requester_key_id", out var rk) ? rk.GetString() : null,
+                            ExpectedPolicyIds = input.TryGetProperty("expected_policy_ids", out var ids)
+                                ? ids.EnumerateArray().Select(i => i.GetString()!).ToList() : null,
+                        };
+                        var r = OfflineVerifier.VerifyBoundaryDecision(input.GetProperty("decision").GetRawText(), options);
+                        Assert.Equal(expected.GetProperty("accepted").GetBoolean(), r.Accepted);
+                        Assert.Equal(expected.GetProperty("reason").GetString(), r.Reason);
+                        Assert.Equal(expected.GetProperty("authorized").GetBoolean(), r.Authorized);
+                        break;
+                    }
+                case "data_license_policy":
+                    Assert.Equal(expected.GetProperty("valid").GetBoolean(),
+                        OfflineVerifier.VerifyDataLicensePolicySignature(input.GetProperty("policy").GetRawText(), Strings(input, "licensor_public_keys")));
                     break;
-                }
-            case "data_license_policy":
-                Assert.Equal(expected.GetProperty("valid").GetBoolean(),
-                    OfflineVerifier.VerifyDataLicensePolicySignature(input.GetProperty("policy").GetRawText(), Strings(input, "licensor_public_keys")));
-                break;
-            case "data_access_intent":
-                {
-                    var r = OfflineVerifier.VerifyDataAccessIntent(input.GetProperty("intent").GetRawText(),
-                        input.GetProperty("policy").GetRawText(), Strings(input, "agent_public_keys"),
-                        OfflineVerifier.ParseTimestamp(input.GetProperty("at").GetString()!));
-                    Assert.Equal(expected.GetProperty("valid").GetBoolean(), r.Valid);
-                    var reason = expected.GetProperty("violation_reason");
-                    Assert.Equal(reason.ValueKind == JsonValueKind.Null ? null : reason.GetString(), r.ViolationReason);
-                    Assert.Equal(expected.GetProperty("violation_types").EnumerateArray().Select(e => e.GetString()!).ToList(),
-                        r.Violations.Select(x => x.ViolationType).ToList());
+                case "data_access_intent":
+                    {
+                        var r = OfflineVerifier.VerifyDataAccessIntent(input.GetProperty("intent").GetRawText(),
+                            input.GetProperty("policy").GetRawText(), Strings(input, "agent_public_keys"),
+                            OfflineVerifier.ParseTimestamp(input.GetProperty("at").GetString()!));
+                        Assert.Equal(expected.GetProperty("valid").GetBoolean(), r.Valid);
+                        var reason = expected.GetProperty("violation_reason");
+                        Assert.Equal(reason.ValueKind == JsonValueKind.Null ? null : reason.GetString(), r.ViolationReason);
+                        Assert.Equal(expected.GetProperty("violation_types").EnumerateArray().Select(e => e.GetString()!).ToList(),
+                            r.Violations.Select(x => x.ViolationType).ToList());
+                        break;
+                    }
+                default:
+                    Assert.Fail($"unknown vector kind {v.GetProperty("kind").GetString()}");
                     break;
-                }
-            default:
-                Assert.Fail($"unknown vector kind {v.GetProperty("kind").GetString()}");
-                break;
+            }
         }
     }
 
@@ -97,7 +103,7 @@ public class ConformanceTests
 
     /// <summary>Every artifact kind is in the suite and run.</summary>
     [Fact]
-    public void EveryKindIsRunOrListedAsNotRun() => ConformanceReceipts.Record(Receipt());
+    public void EveryKindIsRunOrListedAsNotRun() => Assert.NotNull(Receipt());
 
     [Fact]
     public void AdminBodiesCanonicalizeLikePython()

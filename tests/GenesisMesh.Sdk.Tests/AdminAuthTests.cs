@@ -13,7 +13,7 @@ namespace GenesisMesh.Tests;
 /// (genesismesh/conformance/vectors/admin_auth.json, copied unchanged), the
 /// request binding, and the one-time sovereign ID lookup.
 /// </summary>
-public class AdminAuthTests
+public class AdminAuthTests(ReceiptCollector<AdminAuthTests> receipts) : IClassFixture<ReceiptCollector<AdminAuthTests>>
 {
     private static readonly string VectorsPath =
         Path.Combine(AppContext.BaseDirectory, "testdata", "conformance", "admin_auth.json");
@@ -30,30 +30,36 @@ public class AdminAuthTests
         [ConformanceReceipts.NoKind]);
 
     [Fact]
-    public void EveryKindIsRunOrListedAsNotRun() => ConformanceReceipts.Record(Receipt());
+    public void EveryKindIsRunOrListedAsNotRun() => Assert.NotNull(Receipt());
 
     [Theory]
     [MemberData(nameof(VectorIds))]
     public void ReproducesTheReferencePayloadAndSignature(string id)
     {
-        using var doc = JsonDocument.Parse(File.ReadAllText(VectorsPath));
-        var v = doc.RootElement.GetProperty("vectors").EnumerateArray().Single(e => e.GetProperty("id").GetString() == id);
-        var input = v.GetProperty("input");
-        var query = input.GetProperty("query").EnumerateObject().ToDictionary(
-            p => p.Name, p => (IReadOnlyList<string>)p.Value.EnumerateArray().Select(x => x.GetString()!).ToList());
-        var request = new AdminRequest(
-            input.GetProperty("method").GetString()!, input.GetProperty("path").GetString()!,
-            input.GetProperty("audience").GetString()!, input.GetProperty("body").Clone(), query);
-        var keyId = input.GetProperty("key_id").GetString()!;
-        var ts = input.GetProperty("timestamp").GetString()!;
-        var nonce = input.GetProperty("nonce").GetString()!;
+        Check();
+        receipts.Passed(id);
 
-        var payload = Encoding.UTF8.GetString(Auth.AdminSigningPayload(request, keyId, ts, nonce));
-        Assert.Equal(v.GetProperty("expected").GetProperty("payload").GetString(), payload);
+        void Check()
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(VectorsPath));
+            var v = doc.RootElement.GetProperty("vectors").EnumerateArray().Single(e => e.GetProperty("id").GetString() == id);
+            var input = v.GetProperty("input");
+            var query = input.GetProperty("query").EnumerateObject().ToDictionary(
+                p => p.Name, p => (IReadOnlyList<string>)p.Value.EnumerateArray().Select(x => x.GetString()!).ToList());
+            var request = new AdminRequest(
+                input.GetProperty("method").GetString()!, input.GetProperty("path").GetString()!,
+                input.GetProperty("audience").GetString()!, input.GetProperty("body").Clone(), query);
+            var keyId = input.GetProperty("key_id").GetString()!;
+            var ts = input.GetProperty("timestamp").GetString()!;
+            var nonce = input.GetProperty("nonce").GetString()!;
 
-        var seedA = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray();
-        var headers = Auth.BuildAdminHeaders(request, keyId, seedA, ts, nonce);
-        Assert.Equal(v.GetProperty("expected").GetProperty("signature_b64").GetString(), headers.Signature);
+            var payload = Encoding.UTF8.GetString(Auth.AdminSigningPayload(request, keyId, ts, nonce));
+            Assert.Equal(v.GetProperty("expected").GetProperty("payload").GetString(), payload);
+
+            var seedA = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray();
+            var headers = Auth.BuildAdminHeaders(request, keyId, seedA, ts, nonce);
+            Assert.Equal(v.GetProperty("expected").GetProperty("signature_b64").GetString(), headers.Signature);
+        }
     }
 
     [Fact]

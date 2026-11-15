@@ -6,26 +6,28 @@ namespace GenesisMesh.Sdk.Tests;
 
 /// <summary>
 /// The conformance receipts against the suite files, read independently of the runners: every suite copied here
-/// has one receipt, every vector of every kind is counted once (run or not run), and the kinds the verifier tier
-/// requires are run in full.
+/// has one receipt, every vector of every kind is counted once (run or not run), and the kinds this SDK must run
+/// are run in full.
 /// </summary>
 public class ConformanceReceiptTests
 {
     /// <summary>
-    /// The kinds the verifier tier requires, per suite (the core's <c>contract/bundle.json</c>); null for every kind
-    /// except the suite's <c>na_only_kinds</c>.
+    /// The kinds this SDK must run, per suite: those of the <c>governed</c> tier the core's
+    /// <c>contract/bundle.json</c> assigns sdk-dotnet, and those of the <c>verifier</c> tier, which it also
+    /// meets. Null for every kind except the suite's <c>na_only_kinds</c>.
     /// </summary>
-    private static readonly Dictionary<string, string[]?> VerifierRequired = new()
+    private static readonly Dictionary<string, string[]?> Required = new()
     {
         ["admin_auth"] = null,
         ["canonical"] = null,
         ["consensus"] = null,
         ["interop"] = null,
-        ["field_registry"] = ["unknown_fields", "verify_decision", "verify_agreement"],
-        ["audit"] = ["canonical_form", "key_history", "key_at", "decision_at_record_time", "record_time"],
-        ["grants"] = ["canonical_form", "verify_record"],
-        ["out_of_band"] = ["canonical_form", "verify_record", "metadata_problem"],
-        ["remediation"] = [],
+        ["field_registry"] = ["unknown_fields", "verify_decision", "verify_agreement", "entry_kind", "export"],
+        ["audit"] = null,
+        ["grants"] = null,
+        // time_bounds and policy_history are NA-only in the bundle; this copy of the suite does not say so.
+        ["out_of_band"] = ["canonical_form", "metadata_problem", "verify_export", "verify_record"],
+        ["remediation"] = null,
         ["vouching"] = null,
     };
 
@@ -57,7 +59,7 @@ public class ConformanceReceiptTests
 
             var suites = Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "testdata", "conformance"), "*.json")
                 .Select(Path.GetFileNameWithoutExtension).Order(StringComparer.Ordinal).ToList();
-            Assert.Equal(VerifierRequired.Keys.Order(StringComparer.Ordinal), suites);
+            Assert.Equal(Required.Keys.Order(StringComparer.Ordinal), suites);
             var files = Directory.GetFiles(dir.FullName);
             Assert.Equal(suites.Count, files.Length);
 
@@ -83,7 +85,7 @@ public class ConformanceReceiptTests
 
                 var naOnly = suiteDoc.RootElement.TryGetProperty("na_only_kinds", out var na)
                     ? na.EnumerateArray().Select(k => k.GetString()!).ToHashSet() : [];
-                var required = VerifierRequired[suite] ?? inFile.Keys.Where(k => !naOnly.Contains(k)).ToArray();
+                var required = Required[suite] ?? inFile.Keys.Where(k => !naOnly.Contains(k)).ToArray();
                 foreach (var kind in required)
                     Assert.True(Get(run, kind) == inFile.GetValueOrDefault(kind, -1), $"{suite}: required kind {kind} is not run in full");
             }
@@ -92,6 +94,35 @@ public class ConformanceReceiptTests
         {
             dir.Delete(recursive: true);
         }
+    }
+
+    /// <summary>
+    /// A receipt counts only the rows that passed: one admin_auth vector checked is one run, the rest are in
+    /// neither count, so the core's receipt-check finds them missing.
+    /// </summary>
+    [Fact]
+    public void AReceiptCountsOnlyTheVectorsThatPassed()
+    {
+        var declared = AdminAuthTests.Receipt();
+        Assert.True(declared.Run[ConformanceReceipts.NoKind] > 1);
+
+        var one = ConformanceReceipts.Checked(declared, ["adm-001"]);
+        Assert.Equal(1, Assert.Single(one.Run).Value);
+        Assert.Equal(declared.NotRun, one.NotRun);
+        Assert.Empty(ConformanceReceipts.Checked(declared, []).Run);
+        Assert.Equal(declared.Run, ConformanceReceipts.Checked(declared, AdminAuthTests.VectorIds()
+            .Select(row => (string)row[0]).ToList()).Run);
+    }
+
+    [Fact]
+    public void AVectorTheRunnerDoesNotRunCannotPass()
+    {
+        Assert.Throws<InvalidOperationException>(() => ConformanceReceipts.Checked(AdminAuthTests.Receipt(), ["no-such-vector"]));
+        var grants = GrantsTests.Receipt();
+        using var doc = JsonDocument.Parse(File.ReadAllText(ConformanceReceipts.SuitePath("grants")));
+        var notRun = doc.RootElement.GetProperty("vectors").EnumerateArray()
+            .First(v => grants.NotRun.ContainsKey(ConformanceReceipts.KindOf(v))).GetProperty("id").GetString()!;
+        Assert.Throws<InvalidOperationException>(() => ConformanceReceipts.Checked(grants, [notRun]));
     }
 
     [Theory]

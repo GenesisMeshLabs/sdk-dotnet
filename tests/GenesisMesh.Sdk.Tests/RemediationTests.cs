@@ -12,7 +12,7 @@ namespace GenesisMesh.Sdk.Tests;
 /// reference and copied here unchanged; remediation records signed as the reference signs them, and refused before
 /// signing as the NA would refuse them; and the rules the vectors reach only in part.
 /// </summary>
-public class RemediationTests
+public class RemediationTests(ReceiptCollector<RemediationTests> receipts) : IClassFixture<ReceiptCollector<RemediationTests>>
 {
     private static readonly string SuitePath = Path.Combine(AppContext.BaseDirectory, "testdata", "conformance", "remediation.json");
 
@@ -41,7 +41,7 @@ public class RemediationTests
         "remediation", typeof(RemediationTests), nameof(ReproducesTheReferenceOutcome), VectorIds(), KindsRun, KindsNotRun);
 
     [Fact]
-    public void EveryKindIsRunOrListedAsNotRun() => ConformanceReceipts.Record(Receipt());
+    public void EveryKindIsRunOrListedAsNotRun() => Assert.NotNull(Receipt());
 
     [Fact]
     public void IsTheRemediationSuiteOf340Vectors()
@@ -90,128 +90,134 @@ public class RemediationTests
     [MemberData(nameof(VectorIds))]
     public void ReproducesTheReferenceOutcome(string id)
     {
-        var v = Vector(id);
-        var expected = v.GetProperty("expected");
-        var input = v.TryGetProperty("input", out var i) ? i : default;
-        switch (v.GetProperty("kind").GetString())
+        Check();
+        receipts.Passed(id);
+
+        void Check()
         {
-            case "policy_canonical":
-                {
-                    var record = v.GetProperty("record").GetRawText();
-                    using var doc = JsonDocument.Parse(record);
-                    Assert.Equal(expected.GetProperty("canonical").GetString(),
-                        Canonical.Of(doc.RootElement, ["signature"], OfflineVerifier.PolicyOmittedWhenAbsent));
-                    Assert.Equal(expected.GetProperty("digest").GetString(), OfflineVerifier.PolicyDigest(record));
+            var v = Vector(id);
+            var expected = v.GetProperty("expected");
+            var input = v.TryGetProperty("input", out var i) ? i : default;
+            switch (v.GetProperty("kind").GetString())
+            {
+                case "policy_canonical":
+                    {
+                        var record = v.GetProperty("record").GetRawText();
+                        using var doc = JsonDocument.Parse(record);
+                        Assert.Equal(expected.GetProperty("canonical").GetString(),
+                            Canonical.Of(doc.RootElement, ["signature"], OfflineVerifier.PolicyOmittedWhenAbsent));
+                        Assert.Equal(expected.GetProperty("digest").GetString(), OfflineVerifier.PolicyDigest(record));
+                        break;
+                    }
+                case "policy_validation":
+                    Assert.Equal(expected.GetProperty("codes").EnumerateArray().Select(c => c.GetString()!),
+                        RemediationRules.PolicySectionIssues(v.GetProperty("record").Deserialize<BoundaryPolicy>()!)
+                            .Select(x => x.Code).Distinct().Order(StringComparer.Ordinal));
                     break;
-                }
-            case "policy_validation":
-                Assert.Equal(expected.GetProperty("codes").EnumerateArray().Select(c => c.GetString()!),
-                    RemediationRules.PolicySectionIssues(v.GetProperty("record").Deserialize<BoundaryPolicy>()!)
-                        .Select(x => x.Code).Distinct().Order(StringComparer.Ordinal));
-                break;
-            case "remediation_plan":
-                {
-                    var plan = RemediationRules.Plan(input.GetProperty("verdict").GetString()!, Policies(input),
-                        input.GetProperty("gate_evaluations").Deserialize<List<PolicyGateEvaluation>>()!,
-                        new ChangeFacts(input.GetProperty("action").GetString()!, Str(input, "version_id"), input.GetProperty("rotatable").GetBoolean()),
-                        Defaults(input));
-                    AssertPlan(expected, plan);
-                    Assert.Equal(expected.GetProperty("remediation_due_at").GetString(),
-                        RemediationRules.DueAt(input.GetProperty("judged_at").GetString()!, plan.GraceSeconds));
+                case "remediation_plan":
+                    {
+                        var plan = RemediationRules.Plan(input.GetProperty("verdict").GetString()!, Policies(input),
+                            input.GetProperty("gate_evaluations").Deserialize<List<PolicyGateEvaluation>>()!,
+                            new ChangeFacts(input.GetProperty("action").GetString()!, Str(input, "version_id"), input.GetProperty("rotatable").GetBoolean()),
+                            Defaults(input));
+                        AssertPlan(expected, plan);
+                        Assert.Equal(expected.GetProperty("remediation_due_at").GetString(),
+                            RemediationRules.DueAt(input.GetProperty("judged_at").GetString()!, plan.GraceSeconds));
+                        break;
+                    }
+                case "due_time":
+                    Assert.Equal(expected.GetProperty("remediation_due_at").GetString(), v.GetProperty("rule").GetString() == "review_denial"
+                        ? RemediationRules.DueAfterDenial(Str(input, "current_due"), input.GetProperty("decided_at").GetString()!, input.GetProperty("grace_seconds").GetInt32())
+                        : RemediationRules.DueAfterWaiver(input.GetProperty("waived_until").GetString()!, input.GetProperty("grace_seconds").GetInt32()));
                     break;
-                }
-            case "due_time":
-                Assert.Equal(expected.GetProperty("remediation_due_at").GetString(), v.GetProperty("rule").GetString() == "review_denial"
-                    ? RemediationRules.DueAfterDenial(Str(input, "current_due"), input.GetProperty("decided_at").GetString()!, input.GetProperty("grace_seconds").GetInt32())
-                    : RemediationRules.DueAfterWaiver(input.GetProperty("waived_until").GetString()!, input.GetProperty("grace_seconds").GetInt32()));
-                break;
-            case "transition":
-                {
-                    var t = RemediationRules.NextState(input.GetProperty("state").GetString()!, input.GetProperty("event").GetString()!,
-                        input.GetProperty("review_pending").GetBoolean());
-                    Assert.Equal(Str(expected, "state"), t.State);
-                    Assert.Equal(Str(expected, "refused"), t.Refusal);
-                    Assert.Equal(t.State is not null, t.Allowed);
+                case "transition":
+                    {
+                        var t = RemediationRules.NextState(input.GetProperty("state").GetString()!, input.GetProperty("event").GetString()!,
+                            input.GetProperty("review_pending").GetBoolean());
+                        Assert.Equal(Str(expected, "state"), t.State);
+                        Assert.Equal(Str(expected, "refused"), t.Refusal);
+                        Assert.Equal(t.State is not null, t.Allowed);
+                        break;
+                    }
+                case "decision_plan":
+                    {
+                        var executed = input.GetProperty("executed");
+                        AssertPlan(expected, RemediationRules.DecisionPlan(Policies(input),
+                            executed.ValueKind == JsonValueKind.Null
+                                ? null
+                                : new ChangeFacts(executed[0].GetString()!, executed[1].ValueKind == JsonValueKind.Null ? null : executed[1].GetString(), executed[2].GetBoolean()),
+                            Defaults(input)));
+                        break;
+                    }
+                case "rfc3339":
+                    {
+                        var utc = RemediationRules.Rfc3339(input.ValueKind == JsonValueKind.String ? input.GetString() : null);
+                        Assert.Equal(expected.GetProperty("valid").GetBoolean(), utc is not null);
+                        Assert.Equal(Str(expected, "utc"), utc);
+                        break;
+                    }
+                case "emergency_map":
+                    Assert.Equal(expected.GetProperty("map").EnumerateObject().Select(p => (p.Name, p.Value.GetString()!)).OrderBy(p => p.Name, StringComparer.Ordinal),
+                        RemediationRules.EmergencyMap(Policies(input), input.GetProperty("at").GetString()!)
+                            .Select(p => (p.Key, p.Value)).OrderBy(p => p.Key, StringComparer.Ordinal));
                     break;
-                }
-            case "decision_plan":
-                {
-                    var executed = input.GetProperty("executed");
-                    AssertPlan(expected, RemediationRules.DecisionPlan(Policies(input),
-                        executed.ValueKind == JsonValueKind.Null
-                            ? null
-                            : new ChangeFacts(executed[0].GetString()!, executed[1].ValueKind == JsonValueKind.Null ? null : executed[1].GetString(), executed[2].GetBoolean()),
-                        Defaults(input)));
+                case "review_request":
+                    Assert.Equal(Str(expected, "code"), RemediationRules.ReviewRequestProblem(input.GetProperty("requested_by").GetString()!,
+                        input.GetProperty("requester_holder").GetString()!, Str(input, "actor"), Str(input, "actor_holder"))?.Code);
                     break;
-                }
-            case "rfc3339":
-                {
-                    var utc = RemediationRules.Rfc3339(input.ValueKind == JsonValueKind.String ? input.GetString() : null);
-                    Assert.Equal(expected.GetProperty("valid").GetBoolean(), utc is not null);
-                    Assert.Equal(Str(expected, "utc"), utc);
+                case "canonical_form":
+                    {
+                        var record = v.GetProperty("record").GetRawText();
+                        Assert.Equal(expected.GetProperty("canonical").GetString(), OfflineVerifier.OutOfBandCanonical(record));
+                        Assert.Equal(expected.GetProperty("digest").GetString(), OfflineVerifier.OutOfBandDigest(record));
+                        break;
+                    }
+                case "verify_record":
+                    {
+                        var record = v.GetProperty("record").GetRawText();
+                        string[] keys = [v.GetProperty("public_key").GetString()!];
+                        Assert.Equal(expected.GetProperty("valid").GetBoolean(), v.GetProperty("model").GetString() == "RemediationRecord"
+                            ? OfflineVerifier.VerifyRemediationRecord(record, keys)
+                            : OfflineVerifier.VerifyReviewRecord(record, keys));
+                        break;
+                    }
+                case "remediation_check":
+                    // The NA's order: the record's exact form first, then its signature, key and guard.
+                    Assert.Equal(Str(expected, "code"), RemediationRules.RecordProblem(v.GetProperty("record").GetRawText(), Key(v))?.Code);
                     break;
-                }
-            case "emergency_map":
-                Assert.Equal(expected.GetProperty("map").EnumerateObject().Select(p => (p.Name, p.Value.GetString()!)).OrderBy(p => p.Name, StringComparer.Ordinal),
-                    RemediationRules.EmergencyMap(Policies(input), input.GetProperty("at").GetString()!)
-                        .Select(p => (p.Key, p.Value)).OrderBy(p => p.Key, StringComparer.Ordinal));
-                break;
-            case "review_request":
-                Assert.Equal(Str(expected, "code"), RemediationRules.ReviewRequestProblem(input.GetProperty("requested_by").GetString()!,
-                    input.GetProperty("requester_holder").GetString()!, Str(input, "actor"), Str(input, "actor_holder"))?.Code);
-                break;
-            case "canonical_form":
-                {
-                    var record = v.GetProperty("record").GetRawText();
-                    Assert.Equal(expected.GetProperty("canonical").GetString(), OfflineVerifier.OutOfBandCanonical(record));
-                    Assert.Equal(expected.GetProperty("digest").GetString(), OfflineVerifier.OutOfBandDigest(record));
+                case "steps_problem":
+                    {
+                        var plan = v.GetProperty("plan");
+                        Assert.Equal(expected.GetProperty("consistent").GetBoolean(), RemediationRules.StepsProblem(plan.GetProperty("mode").GetString()!,
+                            plan.GetProperty("steps").GetString()!, v.GetProperty("record").Deserialize<RemediationRecord>()!) is null);
+                        break;
+                    }
+                case "admin_approval":
+                    Assert.Equal(expected.GetProperty("valid").GetBoolean(),
+                        RemediationRules.AdminApprovalValid(v.GetProperty("approval").Deserialize<AdminApproval>()!));
                     break;
-                }
-            case "verify_record":
-                {
-                    var record = v.GetProperty("record").GetRawText();
-                    string[] keys = [v.GetProperty("public_key").GetString()!];
-                    Assert.Equal(expected.GetProperty("valid").GetBoolean(), v.GetProperty("model").GetString() == "RemediationRecord"
-                        ? OfflineVerifier.VerifyRemediationRecord(record, keys)
-                        : OfflineVerifier.VerifyReviewRecord(record, keys));
+                case "review_approval":
+                    Assert.Equal(expected.GetProperty("valid").GetBoolean(), RemediationRules.ReviewApprovalProblem(
+                        v.GetProperty("record").Deserialize<ReviewRecord>()!,
+                        v.GetProperty("audiences").EnumerateArray().Select(a => a.GetString()!).ToList()) is null);
                     break;
-                }
-            case "remediation_check":
-                // The NA's order: the record's exact form first, then its signature, key and guard.
-                Assert.Equal(Str(expected, "code"), RemediationRules.RecordProblem(v.GetProperty("record").GetRawText(), Key(v))?.Code);
-                break;
-            case "steps_problem":
-                {
-                    var plan = v.GetProperty("plan");
-                    Assert.Equal(expected.GetProperty("consistent").GetBoolean(), RemediationRules.StepsProblem(plan.GetProperty("mode").GetString()!,
-                        plan.GetProperty("steps").GetString()!, v.GetProperty("record").Deserialize<RemediationRecord>()!) is null);
+                case "review_holders":
+                    Assert.Equal(Str(expected, "code"), RemediationRules.ReviewHolderProblem(new ReviewRecord
+                    {
+                        DecidedBy = input.GetProperty("decided_by").GetString()!,
+                        DeciderHolder = input.GetProperty("decider_holder").GetString()!,
+                        RequestedBy = Str(input, "requested_by"),
+                        RequesterHolder = Str(input, "requester_holder"),
+                        Actor = Str(input, "actor"),
+                        ActorHolder = Str(input, "actor_holder"),
+                    })?.Code);
                     break;
-                }
-            case "admin_approval":
-                Assert.Equal(expected.GetProperty("valid").GetBoolean(),
-                    RemediationRules.AdminApprovalValid(v.GetProperty("approval").Deserialize<AdminApproval>()!));
-                break;
-            case "review_approval":
-                Assert.Equal(expected.GetProperty("valid").GetBoolean(), RemediationRules.ReviewApprovalProblem(
-                    v.GetProperty("record").Deserialize<ReviewRecord>()!,
-                    v.GetProperty("audiences").EnumerateArray().Select(a => a.GetString()!).ToList()) is null);
-                break;
-            case "review_holders":
-                Assert.Equal(Str(expected, "code"), RemediationRules.ReviewHolderProblem(new ReviewRecord
-                {
-                    DecidedBy = input.GetProperty("decided_by").GetString()!,
-                    DeciderHolder = input.GetProperty("decider_holder").GetString()!,
-                    RequestedBy = Str(input, "requested_by"),
-                    RequesterHolder = Str(input, "requester_holder"),
-                    Actor = Str(input, "actor"),
-                    ActorHolder = Str(input, "actor_holder"),
-                })?.Code);
-                break;
-            case "verify_export":
-                OutOfBandTests.VerifiesTheExport(input, expected);
-                break;
-            default:
-                throw new InvalidOperationException($"unknown vector kind {v.GetProperty("kind").GetString()}");
+                case "verify_export":
+                    OutOfBandTests.VerifiesTheExport(input, expected);
+                    break;
+                default:
+                    throw new InvalidOperationException($"unknown vector kind {v.GetProperty("kind").GetString()}");
+            }
         }
     }
 
