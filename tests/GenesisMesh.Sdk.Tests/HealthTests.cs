@@ -97,7 +97,19 @@ public class HealthTests
         Assert.Equal("ok", (await gm.Health.Liveness()).Status);
         var status = await gm.Health.Status();
         Assert.Equal(("healthy", "contract-na", "on"), (status.BoundaryPolicies, status.Network, status.EvidenceStore));
+        Assert.Equal("1.10.1", status.ContractBundle!.BundleVersion);
+        Assert.StartsWith("sha256:", status.ContractBundle.ContractDigest, StringComparison.Ordinal);
         Assert.Equal(["/healthz", "/health"], paths);
+    }
+
+    /// <summary>An NA before 1.11.0 sends no contract_bundle: the status reads, with none.</summary>
+    [Fact]
+    public async Task Status_FromAnOlderNA_HasNoContractBundle()
+    {
+        var older = System.Text.Json.Nodes.JsonNode.Parse(Captured("health_status"))!.AsObject();
+        Assert.True(older.Remove("contract_bundle"));
+        using var gm = Client(_ => Json(200, older.ToJsonString()));
+        Assert.Null((await gm.Health.Status()).ContractBundle);
     }
 
     [Fact]
