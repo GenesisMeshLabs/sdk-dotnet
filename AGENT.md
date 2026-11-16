@@ -10,7 +10,8 @@ repo. It wraps the NA HTTP API surface documented in:
 - `genesismesh/docs/api/trust-http.md` — NA HTTP routes
 
 It also verifies NA-signed records offline (`OfflineVerifier`), against the
-conformance vectors the core generates (`conformance/vectors/`, copied into
+conformance vectors of the core's contract bundle this repository pins
+(`contract-bundle/bundle.lock`, copied into
 `tests/GenesisMesh.Sdk.Tests/testdata/conformance/`).
 
 ---
@@ -161,9 +162,12 @@ Every public method must have:
 
 ## Release process
 
-This SDK follows the same release process as the main Python repo. Starting
-with v0.56.0, the core and all official SDKs use one coordinated version. The
-`VERSION` file, project package version, and release tag must match. Run
+From 1.11.0 sdk-dotnet releases on its own, against the contract bundle it
+pins (the core's `docs/development/versioning.md`). CI's `release-train` check
+(`gm_contract.py release-check`) keeps `VERSION` within the pinned bundle's
+minor; on a release branch it also needs a released pin, the version's
+`CHANGELOG.md` section and a change since the previous tag. The `VERSION`
+file, project package version, and release tag must match. Run
 `./scripts/check-version.ps1` before building or publishing.
 
 Every version shipped must:
@@ -171,9 +175,9 @@ Every version shipped must:
 1. Pass `dotnet build` and `dotnet test`.
 2. Have its changelog fragments folded into `CHANGELOG.md` by the
    `release/<version>` pull request (`python scripts/changelog.py release`).
-3. Be committed, tagged `vX.Y.Z`, and pushed (the core's `vX.Y.Z` tag first).
+3. Be committed, tagged `vX.Y.Z`, and pushed.
 4. The `publish.yml` GitHub Actions workflow triggers automatically on the tag,
-   tests, packs and pushes to NuGet.org.
+   runs `release-check --release --tag`, tests, packs and pushes to NuGet.org.
 5. Once the package is on NuGet.org, Renovate opens an "Update Genesis Mesh"
    pull request that sets `<PackageValidationBaselineVersion>` in
    `src/GenesisMesh.Sdk/GenesisMesh.Sdk.csproj` to the new version
@@ -214,9 +218,9 @@ When acting as an AI coding agent in this repository:
    file AND cover it with a negative test.
 8. Confirm before destructive operations. Approval once does not generalize.
 9. The conformance vectors define the canonical wire format all SDK
-   implementations must match. They are generated in the core
-   (`python conformance/generate_vectors.py`) and copied unchanged into
-   `tests/GenesisMesh.Sdk.Tests/testdata/conformance/`; after copying
-   `field_registry.json`, run `python scripts/sync_canonical_registry.py`.
+   implementations must match. They come from the
+   contract bundle this repository pins: `python scripts/gm_contract.py sync`
+   copies them into `tests/GenesisMesh.Sdk.Tests/testdata/conformance/` and
+   regenerates the embedded registry. Never edit the copies by hand.
    The grants and key-history tests fail on a vector kind they neither run
    nor list as not run.

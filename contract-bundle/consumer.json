@@ -1,0 +1,54 @@
+{
+  "schema": "gm.contract.consumer/1",
+  "component": "sdk-dotnet",
+  "tiers": [
+    "governed"
+  ],
+  "tool_path": "scripts/gm_contract.py",
+  "files": {
+    "conformance/vectors/admin_auth.json": "tests/GenesisMesh.Sdk.Tests/testdata/conformance/admin_auth.json",
+    "conformance/vectors/audit.json": "tests/GenesisMesh.Sdk.Tests/testdata/conformance/audit.json",
+    "conformance/vectors/canonical.json": "tests/GenesisMesh.Sdk.Tests/testdata/conformance/canonical.json",
+    "conformance/vectors/consensus.json": "tests/GenesisMesh.Sdk.Tests/testdata/conformance/consensus.json",
+    "conformance/vectors/field_registry.json": "tests/GenesisMesh.Sdk.Tests/testdata/conformance/field_registry.json",
+    "conformance/vectors/grants.json": "tests/GenesisMesh.Sdk.Tests/testdata/conformance/grants.json",
+    "conformance/vectors/interop.json": "tests/GenesisMesh.Sdk.Tests/testdata/conformance/interop.json",
+    "conformance/vectors/out_of_band.json": "tests/GenesisMesh.Sdk.Tests/testdata/conformance/out_of_band.json",
+    "conformance/vectors/remediation.json": "tests/GenesisMesh.Sdk.Tests/testdata/conformance/remediation.json",
+    "conformance/vectors/vouching.json": "tests/GenesisMesh.Sdk.Tests/testdata/conformance/vouching.json"
+  },
+  "regenerate": [
+    [
+      "python",
+      "scripts/sync_canonical_registry.py"
+    ]
+  ],
+  "conformance": [
+    [
+      "dotnet",
+      "test",
+      "tests/GenesisMesh.Sdk.Tests",
+      "-c",
+      "Release",
+      "--filter",
+      "Category!=Live"
+    ]
+  ],
+  "streams": {
+    "default": {
+      "tag_prefix": "v",
+      "version_from": "VERSION",
+      "changelog_root": ".",
+      "release_branch": "release/",
+      "paths": [
+        "src/",
+        "GenesisMesh.sln",
+        "global.json",
+        "VERSION"
+      ]
+    }
+  },
+  "version_policy": {
+    "kind": "follow-core"
+  }
+}

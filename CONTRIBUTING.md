@@ -142,6 +142,33 @@ var client = new GenesisMeshClient(new ClientOptions
 });
 ```
 
+### Contract bundle
+
+The vector suites in `tests/GenesisMesh.Sdk.Tests/testdata/conformance/` are
+copies of the core's contract bundle, pinned in `contract-bundle/bundle.lock`
+(`contract-bundle/consumer.json` names the files; `scripts/gm_contract.py` is
+the core's tool, vendored). Never edit the copies: move the pin.
+
+```sh
+python scripts/gm_contract.py status                  # the pin and the newest released bundle
+python scripts/gm_contract.py sync --version X.Y.Z --verify-signature   # pin a core release
+python scripts/gm_contract.py fragment --write        # its changelog fragment
+python scripts/gm_contract.py conformance             # what CI's "Contract bundle" runs
+```
+
+`sync` copies the files, runs `python scripts/sync_canonical_registry.py` and
+writes the lock; `--verify-signature` needs `cosign`. While a core change is
+unreleased, `sync --core-ref <commit on core main>` pins that commit (it
+cannot be released), and `sync --core-path ../genesismesh` tries a local core
+checkout (its lock fails CI, so it cannot be merged by accident).
+
+CI's "Contract bundle" checks the copies against the pin online and that the
+tests ran every vector the `governed` tier requires (receipts). "Live
+contract" runs against the core commit the pin names. Two scheduled
+workflows are never required: `canary.yml` runs the vectors and the live
+tests against core `main` and opens an issue when it breaks, and
+`contract-pin.yml` opens an issue when the core releases a newer bundle.
+
 ### Changelog
 
 Do not edit `CHANGELOG.md`. Add a fragment
