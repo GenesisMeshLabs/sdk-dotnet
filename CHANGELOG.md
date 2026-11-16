@@ -7,6 +7,20 @@ Versions align with the [Genesis Mesh release sequence](https://github.com/Genes
 
 ---
 
+## [1.11.0] - 2026-11-16
+
+### Added
+
+- **`NAHealth.ContractBundle`: the contract bundle the Network Authority was built with.** From 1.11.0 `GET /health` reports `contract_bundle`, with `bundle_version` and `contract_digest`. `gm.Health.Status()` returns it as `NAContractBundle`, so when the SDK refuses a record with an unknown field, you can tell which contract the NA speaks. It is null from an older NA. Without the property, the live contract check refused the new key (`health_status: unmodeled keys contract_bundle`) against the core's `main`.
+
+### Changed
+
+- **The conformance vectors come from a pinned contract bundle.** sdk-dotnet pins the core's released contract bundle 1.11.0 (`contract-bundle/bundle.lock`) instead of copying vectors from the core's `main`, and CI's new "Contract bundle" check verifies the copies against that release and that every vector the governed tier requires ran. The `release-train` check and the `Publish` workflow hold the version to the pin (`gm_contract.py release-check`) instead of the core's `VERSION` and tag, so sdk-dotnet releases on its own; "Live contract" runs against the core commit the pin names. Two scheduled workflows, never required, warn early: `canary.yml` against core `main` and `contract-pin.yml` when a newer bundle is released.
+
+### Fixed
+
+- **A conformance receipt counts only the vectors whose test passed.** The receipt was written by a separate test from the vectors the theory selects, so a run that filtered out or failed vectors still showed every one as run, and the contract tool's `receipt-check` could not notice. Each theory row now counts itself after its assertions in a class fixture (`ReceiptCollector<TRunner>`), which writes the receipt when the runner's class is done. The selection check stays in `EveryKindIsRunOrListedAsNotRun`.
+
 ## [1.10.1] - 2026-11-10
 
 ### Changed
