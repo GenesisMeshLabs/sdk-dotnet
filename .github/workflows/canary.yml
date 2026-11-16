@@ -1,0 +1,72 @@
+name: Canary
+
+# Early warning, never a required check: the conformance vectors and the live
+# contract test against core main, which may move ahead of the pinned contract
+# bundle. A failure opens (or comments on) the issue
+# "Canary: core main breaks sdk-dotnet"; the pinned main stays green.
+on:
+  schedule:
+    - cron: "41 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  canary:
+    name: Against core main
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: GenesisMeshLabs/genesismesh
+          ref: main
+          path: core
+      - name: Setup .NET
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.4xx
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: The vectors of core main
+        run: |
+          set -euo pipefail
+          python3 scripts/gm_contract.py sync --core-path core --no-lock
+          python3 scripts/gm_contract.py conformance --no-lock-check
+      - run: python -m pip install -e ./core
+      # GM_E2E_REQUIRED=1: the live tests fail, rather than pass, when they
+      # find no NA to check against.
+      - name: Typed results match a live Network Authority, the partner lifecycle holds, and changes outside the governed path are judged
+        run: dotnet test tests/GenesisMesh.Sdk.Tests --configuration Release --filter "Category=Live" --logger "console;verbosity=normal" --logger trx --results-directory TestResults/live
+        env:
+          GM_E2E_PYTHON: python
+          GM_E2E_REQUIRED: "1"
+      - name: The live tests ran and passed on every target framework
+        if: always()
+        run: >-
+          python3 scripts/check_trx.py TestResults/live --project tests/GenesisMesh.Sdk.Tests/GenesisMesh.Sdk.Tests.csproj
+          --only-test EveryCallReturnsWhatTheNASent --only-test APartnerControllerRunsTheLifecycleOnAStandardKey
+          --only-test ChangesOutsideTheGovernedPathAreRecordedAndJudged --only-test ADeniedChangeIsRemediatedAndReviewed
+          --only-test ADeniedRotationIsCancelledByRotatingForward --only-test AGrantIsIssuedUsedAndRevoked
+          --only-test AHolderActsWithinAGrantOfflineAndFallsBackPastIt
+      - name: Open or update the canary issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="Canary: core main breaks sdk-dotnet"
+          core="$(git -C core rev-parse HEAD)"
+          body="The canary failed against core main at $core: $RUN_URL. The pinned contract bundle is unaffected; see the core's versioning.md."
+          number="$(gh issue list --state open --search "in:title \"$title\"" --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)"
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi
