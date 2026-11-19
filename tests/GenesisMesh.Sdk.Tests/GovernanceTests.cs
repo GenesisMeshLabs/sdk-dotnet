@@ -713,6 +713,45 @@ public class GovernanceTests
         Assert.Equal(OutboxStates.Pending, (await x.Run()).Queued!.State);
     }
 
+    public static TheoryData<int, string, string> UnreadSuccesses => new()
+    {
+        // What a proxy or gateway answering in the NA's place gives: no body, or a body that is not a submission.
+        { 200, "", "has no body" },
+        { 204, "", "has no body" },
+        { 200, "{}", "has the status \"\"" },
+        { 200, """{"status":null}""", "has the status null" },
+        { 200, """{"status":"refused"}""", "has the status \"refused\"" },
+        { 200, """{"status":"quarantined","entry":{}}""", "has the status \"quarantined\"" },
+        { 200, """{"error":{"code":"x","message":"y"}}""", "has the status \"\"" },
+    };
+
+    [Theory]
+    [MemberData(nameof(UnreadSuccesses))]
+    public async Task Outbox_KeepsTheRecordPending_AfterASuccessThatDoesNotSayTheNaAdmittedIt(int status, string body, string says)
+    {
+        var x = WithOutbox();
+        x.Na.Submissions.Enqueue(() => body.Length == 0 ? new HttpResponseMessage((HttpStatusCode)status) : Json(status, body));
+        var result = await x.Run();
+        // The change was made; its signed record is kept, since the NA may or may not hold it.
+        Assert.Equal("returned only", result.Value);
+        Assert.Null(result.Submission);
+        Assert.Equal((OutboxStates.Pending, 1, "response_body_unreadable"),
+            (result.Queued!.State, result.Queued.Attempts, result.Queued.LastError!.Code));
+        Assert.Contains(says, result.Queued.LastError.Message, StringComparison.Ordinal);
+        var kept = Assert.Single(await x.Outbox!.List());
+        Assert.Equal(result.Evidence!.EvidenceId, kept.Id);
+
+        // The same answer to a flush keeps it too; the NA's own answer then admits it, as a duplicate if it held it.
+        x.Na.Submissions.Enqueue(() => body.Length == 0 ? new HttpResponseMessage((HttpStatusCode)status) : Json(status, body));
+        var again = await x.Gm.EvidenceStore.FlushPending(new FlushOptions { IgnoreBackoff = true });
+        Assert.Empty(again.Admitted);
+        Assert.Equal((kept.Id, 2), (Assert.Single(again.Pending).Id, again.Pending[0].Attempts));
+        x.Na.Submissions.Enqueue(() => Recorded("duplicate"));
+        var flushed = await x.Gm.EvidenceStore.FlushPending(new FlushOptions { IgnoreBackoff = true });
+        Assert.Equal(kept.Id, Assert.Single(flushed.Admitted).Id);
+        Assert.Empty(await x.Outbox.List());
+    }
+
     [Fact]
     public async Task Outbox_DeadLettersARefusedRecord_WithItsCode_AndKeepsIt()
     {

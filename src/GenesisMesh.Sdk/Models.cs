@@ -4801,8 +4801,8 @@ public sealed class SubmissionFailure
 
     /// <summary>
     /// The NA's code; <c>network_error</c> when the NA could not be reached, <c>response_body_unreadable</c> when it
-    /// answered but this SDK could not read the answer (cut off, stalled, too large or not strict JSON; for a record
-    /// outbox entry, also a success that does not say the NA holds the record), <c>local_error</c> for an exception in
+    /// answered but this SDK could not read the answer (cut off, stalled, too large or not strict JSON, or a
+    /// success that does not say the NA holds the record), <c>local_error</c> for an exception in
     /// this process before any request (<see cref="EvidenceOutbox.LocalError"/>).
     /// </summary>
     [JsonPropertyName("code")]

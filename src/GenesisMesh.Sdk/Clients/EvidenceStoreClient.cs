@@ -1217,7 +1217,12 @@ public sealed partial class EvidenceStoreClient
         EvidenceSubmission submission;
         try
         {
-            submission = await Submit(entry.Evidence, ct).ConfigureAwait(false);
+            // A success that does not say the NA admitted the record (no body, another shape, a status it does not
+            // send: what a proxy answering in the NA's place gives) is no answer of the NA's. It may or may not hold
+            // the record, which stays pending; a resubmission is a duplicate when it does.
+            submission = await Submit(entry.Evidence, ct).ConfigureAwait(false) ?? throw EvidenceOutbox.EmptyAnswer();
+            if (submission.Status is not ("recorded" or "duplicate"))
+                throw EvidenceOutbox.UnreadAnswer($"the NA's answer to the record has the status {Quoted(submission.Status)}");
         }
         catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
         {
