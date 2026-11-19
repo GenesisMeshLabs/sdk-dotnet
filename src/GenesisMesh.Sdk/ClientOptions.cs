@@ -53,7 +53,8 @@ public sealed class ClientOptions
     /// <summary>
     /// The handler requests go through, such as a <c>SocketsHttpHandler</c> configured for your network (set its
     /// <c>PooledConnectionLifetime</c> so that a long-lived client follows DNS changes) or one for unit tests. The client
-    /// keeps it for its lifetime and does not dispose it.
+    /// keeps it for its lifetime and does not dispose it. Set its <c>AllowAutoRedirect</c> to false, as the client's own
+    /// handler has it: a redirect followed would send a signed request on to the origin a 3xx names.
     /// </summary>
     public HttpMessageHandler? HttpHandler { get; set; }
 
@@ -64,7 +65,8 @@ public sealed class ClientOptions
     /// POSTs: a repeated admin request carries the same signature and nonce, and the NA refuses it as a replay after
     /// the first may have been applied. Nor should one read or buffer the response body: an answer whose body cannot be
     /// read would then look like no answer (<see cref="NetworkException.Code"/>), and break the glass of a governed
-    /// action.
+    /// action. Nor should one follow redirects (<c>AllowAutoRedirect</c> false), for the reason given at
+    /// <see cref="HttpHandler"/>.
     /// </summary>
     public HttpClient? HttpClient { get; set; }
 

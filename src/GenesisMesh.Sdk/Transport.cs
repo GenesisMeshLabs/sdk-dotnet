@@ -58,7 +58,9 @@ internal sealed class Transport : IDisposable
         _http = opts.HttpClient
             ?? (opts.HttpHandler is not null
                 ? new HttpClient(opts.HttpHandler, disposeHandler: false) { Timeout = timeout }
-                : new HttpClient { Timeout = timeout });
+                // A signed request is for the NA it was built for: a redirect is not followed, so the request (its
+                // signature, nonce and body) is never sent on to whatever origin a 3xx names.
+                : new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false }, disposeHandler: true) { Timeout = timeout });
         _headers = opts.Headers?.ToArray() ?? [];
 
         _signer = opts.Signer
