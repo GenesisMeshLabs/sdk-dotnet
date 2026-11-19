@@ -1819,9 +1819,13 @@ public sealed class Readiness
     [JsonPropertyName("status")]
     public string Status { get; set; } = "";
 
-    /// <summary>The instance that answered, as host and process.</summary>
+    /// <summary>
+    /// The instance that answered, as host and process. From core 1.11.2 only a request signed by a
+    /// read-tier operator key gets it; a probe gets <c>null</c>.
+    /// </summary>
     [JsonPropertyName("instance")]
-    public string Instance { get; set; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Instance { get; set; }
 
     /// <summary><c>on</c> when several instances share one database.</summary>
     [JsonPropertyName("ha_mode")]
