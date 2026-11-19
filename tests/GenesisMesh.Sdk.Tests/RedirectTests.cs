@@ -81,12 +81,17 @@ public class RedirectTests
     private static string Ok(string body) =>
         $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\nConnection: close\r\n\r\n{body}";
 
+    private static string WithBody(int status, string body) =>
+        $"HTTP/1.1 {status} Answer\r\n" + (status == 302 ? "Location: /elsewhere\r\n" : "")
+        + $"Content-Type: application/json\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\nConnection: close\r\n\r\n{body}";
+
     private static string Redirect(int status, string location) =>
         $"HTTP/1.1 {status} Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
     [Theory]
     [InlineData(301)]
     [InlineData(302)]
+    [InlineData(303)]
     [InlineData(307)]
     [InlineData(308)]
     public async Task ASignedAdminRequest_IsNotSentOnToTheOriginARedirectNames(int status)
@@ -97,9 +102,10 @@ public class RedirectTests
 
         var post = await Assert.ThrowsAnyAsync<GenesisMeshException>(() => gm.Attestation.Issue(
             new Dictionary<string, object?> { ["subject_id"] = "x", ["roles"] = new[] { "role:client" }, ["validity_hours"] = 1 }));
-        Assert.Equal(status, post.Status);
+        Assert.Equal((status, "unexpected_redirect"), (post.Status, post.Code));
+        Assert.Contains($"redirect to {other.Url}/admin/attestations; redirects are not followed", post.Message, StringComparison.Ordinal);
         var get = await Assert.ThrowsAnyAsync<GenesisMeshException>(() => gm.EvidenceStore.Status());
-        Assert.Equal(status, get.Status);
+        Assert.Equal((status, "unexpected_redirect"), (get.Status, get.Code));
 
         Assert.Equal(2, na.Requests.Count);
         Assert.All(na.Requests, r => Assert.Contains("X-Admin-Signature:", r, StringComparison.OrdinalIgnoreCase));
@@ -114,7 +120,64 @@ public class RedirectTests
         using var na = new Loopback(() => Redirect(302, other.Url + "/healthz"));
         using var gm = new GenesisMeshClient(new ClientOptions { BaseUrl = na.Url });
         var refused = await Assert.ThrowsAnyAsync<GenesisMeshException>(() => gm.Health.Liveness());
-        Assert.Equal(302, refused.Status);
+        Assert.Equal((302, "unexpected_redirect"), (refused.Status, refused.Code));
+        Assert.Empty(other.Requests);
+    }
+
+    [Fact]
+    public async Task TheReadOfTheNaKey_IsNotRedirected_AndARedirectIsNotRetried()
+    {
+        using var other = new Loopback(() => Ok("""{"network_authority":{"public_key":"ATTACKER"}}"""));
+        using var na = new Loopback(() => Redirect(307, other.Url + "/sovereign.json"));
+        using var gm = new GenesisMeshClient(new ClientOptions
+        {
+            BaseUrl = na.Url, SigningKey = Seed, KeyId = "ops", Retry = new RetrySettings { Attempts = 3, BaseDelay = TimeSpan.FromMilliseconds(1) },
+        });
+        var refused = await Assert.ThrowsAnyAsync<GenesisMeshException>(() => gm.EvidenceStore.Status());
+        Assert.Equal((307, "unexpected_redirect"), (refused.Status, refused.Code));
+        Assert.Single(na.Requests);
+        Assert.Empty(other.Requests);
+    }
+
+    [Fact]
+    public async Task ARedirectWhoseBodyNamesAnError_IsStillARedirect_AndA300IsNot()
+    {
+        const string body = """{"error":{"code":"invalid_evidence","message":"x"}}""";
+        using var na = new Loopback(() =>
+            WithBody(302, body));
+        using var gm = new GenesisMeshClient(new ClientOptions { BaseUrl = na.Url });
+        var refused = await Assert.ThrowsAnyAsync<GenesisMeshException>(() => gm.Health.Liveness());
+        Assert.Equal((302, "unexpected_redirect"), (refused.Status, refused.Code));
+
+        using var multiple = new Loopback(() =>
+            WithBody(300, body));
+        using var other = new GenesisMeshClient(new ClientOptions { BaseUrl = multiple.Url });
+        var notARedirect = await Assert.ThrowsAnyAsync<GenesisMeshException>(() => other.Health.Liveness());
+        Assert.Equal((300, "invalid_evidence"), (notARedirect.Status, notARedirect.Code));
+    }
+
+    [Fact]
+    public async Task AnEndpointThatRedirects_IsReportedReachableAndNotReady()
+    {
+        using var other = new Loopback(() => Ok("""{"status":"ready"}"""));
+        using var na = new Loopback(() => Redirect(302, other.Url + "/readyz"));
+        using var gm = new GenesisMeshClient(new ClientOptions { BaseUrl = na.Url });
+        var endpoint = Assert.Single(await gm.Health.Endpoints());
+        Assert.Equal((true, false), (endpoint.Reachable, endpoint.Ready));
+        Assert.Contains("redirect", endpoint.Error, StringComparison.Ordinal);
+        Assert.Empty(other.Requests);
+    }
+
+    [Fact]
+    public async Task AHandlerOfTheCallers_KeepsItsOwnSetting()
+    {
+        // Documented on ClientOptions.HttpHandler: the caller's handler decides; with AllowAutoRedirect false it does not follow.
+        using var other = new Loopback(() => Ok("""{"status":"ok"}"""));
+        using var na = new Loopback(() => Redirect(302, other.Url + "/healthz"));
+        using var careful = new SocketsHttpHandler { AllowAutoRedirect = false };
+        using var gm = new GenesisMeshClient(new ClientOptions { BaseUrl = na.Url, HttpHandler = careful });
+        var refused = await Assert.ThrowsAnyAsync<GenesisMeshException>(() => gm.Health.Liveness());
+        Assert.Equal("unexpected_redirect", refused.Code);
         Assert.Empty(other.Requests);
     }
 }

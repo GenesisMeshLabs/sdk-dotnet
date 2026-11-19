@@ -67,6 +67,11 @@ public sealed class HealthClient
                 Error = $"HTTP {status}",
             };
         }
+        catch (GenesisMeshException e) when (e.Code == Transport.UnexpectedRedirect)
+        {
+            // An endpoint that answers with a redirect is there, but it is not an NA that is ready.
+            return new EndpointReadiness { BaseUrl = baseUrl, Reachable = true, Ready = false, Error = e.Message };
+        }
         catch (Exception e) when (e is NetworkException or JsonException)
         {
             return new EndpointReadiness { BaseUrl = baseUrl, Reachable = false, Ready = false, Error = e.Message };
