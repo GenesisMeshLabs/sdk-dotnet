@@ -716,13 +716,13 @@ public class GovernanceTests
     public static TheoryData<int, string, string> UnreadSuccesses => new()
     {
         // What a proxy or gateway answering in the NA's place gives: no body, or a body that is not a submission.
-        { 200, "", "has no body" },
-        { 204, "", "has no body" },
+        { 200, "", "the answer has no body" },
+        { 204, "", "the answer has no body" },
         { 200, "{}", "has the status \"\"" },
         { 200, """{"status":null}""", "has the status null" },
         { 200, """{"status":"refused"}""", "has the status \"refused\"" },
         { 200, """{"status":"quarantined","entry":{}}""", "has the status \"quarantined\"" },
-        { 200, """{"error":{"code":"x","message":"y"}}""", "has the status \"\"" },
+        { 200, """{"error":{"code":"x","message":"y"}}""", "a success status carries the error x" },
     };
 
     [Theory]

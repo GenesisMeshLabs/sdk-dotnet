@@ -538,14 +538,48 @@ internal sealed class Transport : IDisposable
         if (!answer.Ok)
             throw ErrorMapping.Parse(answer.Status, Encoding.UTF8.GetString(answer.Body), answer.RetryAfter);
         var raw = StrictJsonReader.DecodeUtf8(answer.Body);
+        var empty = string.IsNullOrWhiteSpace(raw);
 
-        if (typeof(T) == typeof(object) || string.IsNullOrWhiteSpace(raw))
+        // A call without a result takes a success without a body. One with a body must be the NA's: strict JSON, and
+        // not an error under a success status (an HTML page or an error envelope a proxy answered is not "done").
+        if (typeof(T) == typeof(object))
+        {
+            if (!empty)
+            {
+                StrictJsonReader.Check(raw);
+                RefuseErrorEnvelope(raw, answer.Status);
+            }
             return default!;
+        }
 
+        // A call with a result needs one: a success without a body, with `null`, with an error envelope or with JSON
+        // of another shape is an answer this SDK cannot read. The NA answered, and may have acted.
+        if (empty) throw Unread(answer.Status, "the answer has no body");
         // v1.2.0: refuse JSON every implementation would not read alike.
         StrictJsonReader.Check(raw);
-        return JsonSerializer.Deserialize<T>(raw, Auth.SerializerOptions)
-            ?? throw new InvalidOperationException("genesismesh: empty response");
+        RefuseErrorEnvelope(raw, answer.Status);
+        try
+        {
+            return JsonSerializer.Deserialize<T>(raw, Auth.SerializerOptions) ?? throw Unread(answer.Status, "the answer is null");
+        }
+        catch (Exception e) when (e is JsonException or FormatException or InvalidOperationException or NotSupportedException)
+        {
+            throw Unread(answer.Status, $"the answer is not what the route returns ({e.Message})", e);
+        }
+    }
+
+    /// <summary>The exception for a success answer this SDK cannot read as what the route returns.</summary>
+    private static NetworkException Unread(int status, string detail, Exception? inner = null) =>
+        new($"HTTP {status}: {detail}", inner, connectFailed: false, NetworkException.ResponseBodyUnreadable, status);
+
+    /// <summary>Throws for the NA's error envelope (<c>{"error":{"code":...}}</c>) under a success status.</summary>
+    private static void RefuseErrorEnvelope(string raw, int status)
+    {
+        using var document = JsonDocument.Parse(raw);
+        if (document.RootElement.ValueKind == JsonValueKind.Object
+            && document.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object
+            && error.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String)
+            throw Unread(status, $"a success status carries the error {code.GetString()}");
     }
 
     private static string Text(Answer answer)

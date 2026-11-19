@@ -558,12 +558,72 @@ public class TransportTests
         Assert.Equal(302, ex.Status);
     }
 
-    [Fact]
-    public async Task ANullBody_IsAnEmptyResponse()
+    public static TheoryData<int, string, string> UnreadSuccesses => new()
     {
-        using var handler = new FuncHandler(_ => Json(200, "null"));
+        // What a proxy or gateway answering in the NA's place gives.
+        { 200, "", "the answer has no body" },
+        { 204, "", "the answer has no body" },
+        { 200, "  \n", "the answer has no body" },
+        { 200, "null", "the answer is null" },
+        { 200, "[]", "the answer is not what the route returns" },
+        { 200, "\"ok\"", "the answer is not what the route returns" },
+        { 200, "5", "the answer is not what the route returns" },
+        { 200, """{"error":{"code":"x","message":"y"}}""", "a success status carries the error x" },
+        { 201, """{"error":{"code":"invalid_evidence","message":"y","details":{}}}""", "a success status carries the error invalid_evidence" },
+    };
+
+    [Theory]
+    [MemberData(nameof(UnreadSuccesses))]
+    public async Task ASuccessThatIsNotWhatTheRouteReturns_IsAnUnreadableAnswer_NeverNull(int status, string body, string says)
+    {
+        using var handler = new FuncHandler(_ => body.Length == 0 ? new HttpResponseMessage((HttpStatusCode)status) : Json(status, body));
+        using var gm = Client(handler, o => { o.BaseUrls = null; o.BaseUrl = A; o.Audience = "TEST"; });
+        // Calls that return the answer as it is, and calls that unwrap it.
+        var calls = new (string Name, Func<Task> Call)[]
+        {
+            ("Health.Status", () => gm.Health.Status()),
+            ("EvidenceStore.Status", () => gm.EvidenceStore.Status()),
+            ("Policy.List", () => gm.Policy.List()),
+            ("EvidenceStore.ListExecutorKeys", () => gm.EvidenceStore.ListExecutorKeys()),
+            ("Attestation.Issue", () => gm.Attestation.Issue(new Dictionary<string, object?> { ["subject_id"] = "x" })),
+        };
+        foreach (var (name, call) in calls)
+        {
+            var unread = await Assert.ThrowsAsync<NetworkException>(call);
+            Assert.True(unread.Code == NetworkException.ResponseBodyUnreadable, $"{name}: code {unread.Code}");
+            Assert.Contains($"HTTP {status}: {says}", unread.Message, StringComparison.Ordinal);
+            Assert.False(unread.ConnectFailed);
+        }
+    }
+
+    [Fact]
+    public async Task ACallWithoutAResult_TakesAnEmptySuccess_ButNotAPageOrAnErrorInItsPlace()
+    {
+        var reason = new Dictionary<string, object?> { ["reason"] = "test" };
+        HttpResponseMessage answer = new(HttpStatusCode.OK);
+        using var handler = new FuncHandler(_ => answer);
+        using var gm = Client(handler, o => { o.BaseUrls = null; o.BaseUrl = A; o.Audience = "TEST"; });
+        // No body, or the NA's own JSON: done.
+        await gm.Attestation.Revoke("att-1", reason);
+        answer = Json(200, """{"attestation_id":"att-1","status":"revoked"}""");
+        await gm.Attestation.Revoke("att-1", reason);
+
+        // A sign-in page under 200 is not the NA saying the attestation is revoked.
+        answer = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<html>Sign in</html>", Encoding.UTF8, "text/html") };
+        await Assert.ThrowsAsync<StrictJsonException>(() => gm.Attestation.Revoke("att-1", reason));
+        answer = Json(200, """{"error":{"code":"attestation_not_found","message":"x"}}""");
+        var unread = await Assert.ThrowsAsync<NetworkException>(() => gm.Attestation.Revoke("att-1", reason));
+        Assert.Equal(NetworkException.ResponseBodyUnreadable, unread.Code);
+        Assert.Contains("a success status carries the error attestation_not_found", unread.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnAnswerWithAnErrorField_ThatIsNotTheNasErrorEnvelope_IsRead()
+    {
+        // Only {"error":{"code":"..."}} is the envelope: a result that has a field named error is a result.
+        using var handler = new FuncHandler(_ => Json(200, """{"status":"healthy","network":"n","error":"none"}"""));
         using var transport = SingleTransport(handler, null);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => transport.PublicGetAsync<NAHealth>("/health"));
+        Assert.Equal("healthy", (await transport.PublicGetAsync<NAHealth>("/health")).Status);
     }
 
     [Theory]
