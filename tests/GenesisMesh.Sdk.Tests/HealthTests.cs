@@ -67,7 +67,7 @@ public class HealthTests
         using var gm = Client(_ => Json(503, """{"error":{"code":"service_not_ready","message":"x"}}"""));
         var r = await gm.Health.Readiness();
         Assert.False(r.Ready);
-        Assert.Equal("", r.Instance);
+        Assert.Null(r.Instance);
     }
 
     [Fact]
