@@ -131,7 +131,10 @@ public class RedirectTests
         using var na = new Loopback(() => Redirect(307, other.Url + "/sovereign.json"));
         using var gm = new GenesisMeshClient(new ClientOptions
         {
-            BaseUrl = na.Url, SigningKey = Seed, KeyId = "ops", Retry = new RetrySettings { Attempts = 3, BaseDelay = TimeSpan.FromMilliseconds(1) },
+            BaseUrl = na.Url,
+            SigningKey = Seed,
+            KeyId = "ops",
+            Retry = new RetrySettings { Attempts = 3, BaseDelay = TimeSpan.FromMilliseconds(1) },
         });
         var refused = await Assert.ThrowsAnyAsync<GenesisMeshException>(() => gm.EvidenceStore.Status());
         Assert.Equal((307, "unexpected_redirect"), (refused.Status, refused.Code));
