@@ -1225,7 +1225,7 @@ public sealed partial class EvidenceStoreClient
     /// redirect, a 5xx), or a 4xx about the caller or the store rather than the record (401, 403, 404, 408, 429: a
     /// proxy's sign-in page, a store that is off, a throttle).
     /// </summary>
-    private static bool CannotTakeRecords(SubmissionFailure? failure) =>
+    internal static bool CannotTakeRecords(SubmissionFailure? failure) =>
         failure is null || failure.Status is 401 or 403 or 404 or 408 or 429 || failure.Status is not (>= 400 and < 500);
 
     /// <summary>Submits one entry and stores what became of it. Throws only when the caller cancels.</summary>

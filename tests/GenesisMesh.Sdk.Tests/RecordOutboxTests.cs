@@ -596,6 +596,90 @@ public sealed class RecordOutboxTests : IDisposable
         Assert.Equal(["b-1", "o-later"], (await gm.EvidenceStore.FlushRecords(new FlushOptions { IgnoreBackoff = true })).Admitted.Select(e => e.Id));
     }
 
+    private static RecordOutboxEntry Use(string id, string grant, int sequence) => Raw(id, RecordOutboxKinds.GrantExecution) with
+    {
+        Record = JsonSerializer.SerializeToElement(new Dictionary<string, object?> { ["id"] = id, ["grant_id"] = grant, ["use_sequence"] = sequence }),
+    };
+
+    [Fact]
+    public async Task FlushRecords_GoesOnPastARecordTheNAAnsweredButDidNotAdmit()
+    {
+        // The executor key of the break-glass record is not registered yet: an answer about that record, not about
+        // the NA. It waits with its own backoff, and the records after it are sent.
+        var na = new Na();
+        na.Answer = (path, _) => path == "/evidence/break-glass" ? Refused(409, "executor_key_not_registered") : null;
+        var outbox = new MemoryOutbox<RecordOutboxEntry>();
+        await outbox.Add(Raw("b-1", RecordOutboxKinds.BreakGlass));
+        await outbox.Add(Raw("o-1"));
+        await outbox.Add(Raw("r-1", RecordOutboxKinds.Remediation));
+        using var gm = Client(na, outbox);
+        var result = await gm.EvidenceStore.FlushRecords();
+        Assert.Equal(["o-1", "r-1"], result.Admitted.Select(e => e.Id));
+        var waiting = Assert.Single(result.Pending);
+        Assert.Equal(("b-1", 1, 409), (waiting.Id, waiting.Attempts, waiting.LastError!.Status));
+        Assert.NotNull(waiting.NextAttemptAt);
+        Assert.Empty(result.DeadLettered);
+    }
+
+    [Theory]
+    [InlineData(401)]
+    [InlineData(403)]
+    [InlineData(404)]
+    [InlineData(408)]
+    [InlineData(429)]
+    [InlineData(500)]
+    [InlineData(503)]
+    [InlineData(302)]
+    public async Task FlushRecords_EndsWhenTheAnswerIsAboutTheCallerOrTheStore(int status)
+    {
+        var na = new Na { Answer = (_, _) => Refused(status, "some_code") };
+        var outbox = new MemoryOutbox<RecordOutboxEntry>();
+        await outbox.Add(Raw("b-1", RecordOutboxKinds.BreakGlass));
+        await outbox.Add(Raw("b-2", RecordOutboxKinds.BreakGlass));
+        await outbox.Add(Raw("o-1"));
+        using var gm = Client(na, outbox);
+        var result = await gm.EvidenceStore.FlushRecords();
+        Assert.Equal(["/evidence/break-glass"], na.Paths);
+        Assert.Equal(["b-1", "b-2", "o-1"], result.Pending.Select(e => e.Id));
+        Assert.Equal([1, 0, 0], result.Pending.Select(e => e.Attempts));
+    }
+
+    [Fact]
+    public async Task FlushRecords_EndsWhenTheNACannotBeReached()
+    {
+        var na = new Na { Answer = (_, _) => throw new HttpRequestException("connection refused") };
+        var outbox = new MemoryOutbox<RecordOutboxEntry>();
+        await outbox.Add(Raw("b-1", RecordOutboxKinds.BreakGlass));
+        await outbox.Add(Raw("b-2", RecordOutboxKinds.BreakGlass));
+        using var gm = Client(na, outbox);
+        var result = await gm.EvidenceStore.FlushRecords();
+        Assert.Single(na.Sent);
+        Assert.Equal(["b-1", "b-2"], result.Pending.Select(e => e.Id));
+    }
+
+    [Fact]
+    public async Task FlushRecords_HoldsBackTheLaterUsesOfAGrantWhoseUseWaits_AndSendsTheOthers()
+    {
+        var na = new Na();
+        na.Answer = (_, body) => (string?)body["evidence"]?["id"] == "a-2" ? Refused(409, "grant_use_gap") : null;
+        var outbox = new MemoryOutbox<RecordOutboxEntry>();
+        await outbox.Add(Use("a-3", "grant-a", 3));
+        await outbox.Add(Use("a-1", "grant-a", 1));
+        await outbox.Add(Use("b-1", "grant-b", 1));
+        await outbox.Add(Use("a-2", "grant-a", 2));
+        await outbox.Add(Raw("o-1"));
+        using var gm = Client(na, outbox);
+        var result = await gm.EvidenceStore.FlushRecords();
+        var sent = na.Sent.Where(x => x.Body.ContainsKey("evidence")).Select(x => (string?)x.Body["evidence"]!["id"]).ToList();
+        // In the order the uses were made; a-3 is not sent behind a-2, which waits.
+        Assert.Equal(3, sent.Count);
+        Assert.DoesNotContain("a-3", sent);
+        Assert.True(sent.IndexOf("a-1") < sent.IndexOf("a-2"));
+        Assert.Equal(["a-1", "b-1", "o-1"], result.Admitted.Select(e => e.Id).Order());
+        Assert.Equal(["a-2", "a-3"], result.Pending.Select(e => e.Id).Order());
+        Assert.Equal(0, result.Pending.Single(e => e.Id == "a-3").Attempts);
+    }
+
     [Fact]
     public async Task FlushRecords_LeavesDeadLettersUnsent_AndAFinalRefusalHoldsNothingBack()
     {

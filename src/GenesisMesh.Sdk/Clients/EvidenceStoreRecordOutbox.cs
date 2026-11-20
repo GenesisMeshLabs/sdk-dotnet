@@ -76,6 +76,31 @@ public sealed partial class EvidenceStoreClient
 
         public RecordFlushResult Result() =>
             new() { Admitted = _admitted, Quarantined = _quarantined, Pending = Pending, DeadLettered = _deadLettered };
+
+        /// <summary>The grants a use of which waits: the uses after it would leave a gap, so they wait with it.</summary>
+        private readonly HashSet<string> _waitingGrants = new(StringComparer.Ordinal);
+
+        /// <summary>True when <paramref name="entry"/> is a use of a grant an earlier use of which waits in this run.</summary>
+        public bool HeldBack(RecordOutboxEntry entry) =>
+            entry.Kind == RecordOutboxKinds.GrantExecution && GrantId(entry) is { } grant && _waitingGrants.Contains(grant);
+
+        /// <summary>
+        /// Files what became of a record submitted alone; true when the run ends. It ends when the NA cannot take
+        /// records now (<see cref="CannotTakeRecords"/>): the next record would meet the same. A record the NA answered
+        /// but did not admit yet (an executor key not registered yet, a use behind one the NA does not hold) waits
+        /// alone, with the later uses of its grant.
+        /// </summary>
+        public bool Ends(RecordOutboxEntry entry, RecordDelivery delivery)
+        {
+            if (Settle(entry, delivery)) return false;
+            if (CannotTakeRecords(delivery.Queued!.LastError)) return true;
+            if (entry.Kind == RecordOutboxKinds.GrantExecution && GrantId(entry) is { } grant) _waitingGrants.Add(grant);
+            return false;
+        }
+
+        private static string? GrantId(RecordOutboxEntry entry) =>
+            entry.Record.ValueKind == JsonValueKind.Object && entry.Record.TryGetProperty("grant_id", out var id)
+                && id.ValueKind == JsonValueKind.String ? id.GetString() : null;
     }
 
     /// <summary>
@@ -156,8 +181,12 @@ public sealed partial class EvidenceStoreClient
     /// alone. A batch it throttles (429) halves the batches of this client from then on. A transient answer that names a
     /// wait (<c>Retry-After</c>, such as a 429 or a 503) holds every record back that long, at least 5 seconds and at
     /// most 15 minutes; <see cref="EnqueueRecord(ObservationRecord, CancellationToken)"/> still submits its own record.
-    /// Records in backoff are skipped unless <see cref="FlushOptions.IgnoreBackoff"/>; a transient failure ends the run,
-    /// leaving the rest for the next one, and so does an answer to a batch this SDK cannot read (one that does not give
+    /// Records in backoff are skipped unless <see cref="FlushOptions.IgnoreBackoff"/>. The run ends, leaving the rest
+    /// for the next one, when the NA cannot take records now: no answer, an answer this SDK cannot read, a redirect, a
+    /// 5xx, or an answer about the caller or the store rather than the record (401, 403, 404, 408, 429). A record the NA
+    /// answered but did not admit yet (an executor key not registered yet) waits alone with its backoff, and with it only
+    /// the later uses of the same grant; the records after it are sent. A transient failure of a batch of several
+    /// observations ends the run too, and so does an answer to a batch this SDK cannot read (one that does not give
     /// each observation of the batch one result, by its index, with a status the NA sends), which leaves the whole batch
     /// pending (<c>response_body_unreadable</c>). A record another call is submitting is left to it, pending as far as
     /// this run knows, and so is one another call stored a new state for since this run read the outbox: pending as that
@@ -346,12 +375,12 @@ public sealed partial class EvidenceStoreClient
         for (var i = 0; i < entries.Count;)
         {
             var entry = entries[i++];
-            if (!TakeRecord(entry, tried: !stopped && Due(entry, ignoreBackoff), run)) continue;
+            if (!TakeRecord(entry, tried: !stopped && Due(entry, ignoreBackoff) && !run.HeldBack(entry), run)) continue;
             if (entry.Kind != RecordOutboxKinds.Observation)
             {
                 try
                 {
-                    stopped = !run.Settle(entry, await AttemptRecord(outbox, entry, ct).ConfigureAwait(false));
+                    stopped = run.Ends(entry, await AttemptRecord(outbox, entry, ct).ConfigureAwait(false));
                 }
                 finally
                 {
@@ -446,7 +475,7 @@ public sealed partial class EvidenceStoreClient
 
         // One observation alone goes by itself, so the NA's answer is about that record.
         async Task<bool> Part(List<RecordOutboxEntry> records) => records.Count == 1
-            ? !run.Settle(records[0], await AttemptRecord(outbox, records[0], ct).ConfigureAwait(false))
+            ? run.Ends(records[0], await AttemptRecord(outbox, records[0], ct).ConfigureAwait(false))
             : await SubmitRecordBatch(outbox, records, run, ct).ConfigureAwait(false);
     }
 
