@@ -84,6 +84,8 @@ jobs:
       # The core at the commit the pinned contract bundle names
       # (contract-bundle/bundle.lock): never a branch that moves.
       - name: Choose the core revision
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: echo "CORE_REF=$(python3 scripts/gm_contract.py core-ref)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -128,6 +130,7 @@ jobs:
           fetch-depth: 0
       - name: Verify the version against the pinned contract bundle
         env:
+          GH_TOKEN: ${{ github.token }}
           HEAD_REF: ${{ github.head_ref }}
         run: |
           set -euo pipefail
@@ -150,6 +153,8 @@ jobs:
             8.0.x
             10.0.4xx
       - name: The copies match the pin, and every required vector ran
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 scripts/gm_contract.py conformance
 
   changelog:

@@ -34,6 +34,8 @@ jobs:
         with:
           python-version: "3.12"
       - name: The vectors of core main
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python3 scripts/gm_contract.py sync --core-path core --no-lock
