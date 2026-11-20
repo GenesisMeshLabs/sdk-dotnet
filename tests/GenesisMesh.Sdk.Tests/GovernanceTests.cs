@@ -889,7 +889,7 @@ public class GovernanceTests
 
     public static TheoryData<int, string> AnsweredButNotAdmitted => new()
     {
-        { 422, "resource_chain_gap" }, { 422, "evidence_chain_gap" }, { 422, "evidence_unknown_executor" }, { 404, "evidence_store_disabled" },
+        { 422, "resource_chain_gap" }, { 422, "evidence_chain_gap" }, { 422, "evidence_unknown_executor" }, { 413, "request_entity_too_large" },
     };
 
     [Theory]
@@ -931,7 +931,12 @@ public class GovernanceTests
         Assert.Equal(before + 2, x.Na.Submitted.Count);
     }
 
-    public static TheoryData<string> CannotTakeRecords => new() { "no answer", "429", "503", "an answer that cannot be read" };
+    public static TheoryData<string> CannotTakeRecords => new()
+    {
+        "no answer", "429", "503", "an answer that cannot be read",
+        // About the caller or the store, not the record: every record would get the same answer.
+        "a store that is off", "401", "403", "408",
+    };
 
     [Theory]
     [MemberData(nameof(CannotTakeRecords))]
@@ -947,6 +952,10 @@ public class GovernanceTests
             "429" => () => Error(429, "rate_limit_exceeded"),
             "503" => () => Error(503, "service_unavailable"),
             "an answer that cannot be read" => () => Json(200, "{}"),
+            "a store that is off" => () => Error(404, "evidence_store_disabled"),
+            "401" => () => Error(401, "unauthorized"),
+            "403" => () => Error(403, "forbidden"),
+            "408" => () => Error(408, "request_timeout"),
             _ => FakeNa.Offline,
         });
         var before = x.Na.Submitted.Count;
