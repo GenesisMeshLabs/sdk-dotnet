@@ -251,7 +251,6 @@ public sealed class ExecutionRecorder
     }
 
     /// <summary>How a record is written: as request bodies are, with every string checked for a lone surrogate.</summary>
-    private static readonly JsonSerializerOptions RecordOptions = new(Auth.SerializerOptions) { Converters = { new WholeStrings() } };
 
     /// <summary>
     /// <paramref name="value"/> as JSON, as request bodies are written; a value JSON cannot hold is <c>invalid_json</c>,
@@ -261,40 +260,12 @@ public sealed class ExecutionRecorder
     {
         try
         {
-            return JsonSerializer.SerializeToElement(value, value.GetType(), RecordOptions);
+            return JsonSerializer.SerializeToElement(value, value.GetType(), WholeStrings.Options);
         }
         catch (Exception e) when (e is not StrictJsonException
             && e is ArgumentException or NotSupportedException or JsonException or InvalidOperationException)
         {
             throw new StrictJsonException("invalid_json", e.Message);
-        }
-    }
-
-    /// <summary>
-    /// Strings written whole: System.Text.Json writes an unpaired surrogate as U+FFFD, so a record would sign another
-    /// value than the caller's. It is refused instead, as the TypeScript SDK refuses it.
-    /// </summary>
-    private sealed class WholeStrings : JsonConverter<string>
-    {
-        // Only written with: records are read with Auth.SerializerOptions.
-        public override string? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
-            reader.GetString();
-
-        public override void Write(Utf8JsonWriter writer, string value, JsonSerializerOptions options) =>
-            writer.WriteStringValue(Whole(value));
-
-        public override void WriteAsPropertyName(Utf8JsonWriter writer, string value, JsonSerializerOptions options) =>
-            writer.WritePropertyName(Whole(value));
-
-        private static string Whole(string value)
-        {
-            for (var i = 0; i < value.Length; i++)
-            {
-                if (char.IsHighSurrogate(value[i]) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1])) i++;
-                else if (char.IsSurrogate(value[i]))
-                    throw new StrictJsonException("lone_surrogate", "a string holds an unpaired surrogate");
-            }
-            return value;
         }
     }
 }

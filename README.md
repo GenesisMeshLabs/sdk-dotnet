@@ -169,7 +169,7 @@ values.
 | `BaseUrls` | Several NA instances sharing one database, without a load balancer; set this or `BaseUrl`. Requests go to one instance. An idempotent request (a GET, a verification) moves to the next instance on a connection failure or a 502, 503 or 504. Any other request moves only when it never reached an instance: the connection could not be made, or the NA's key could not be read first because the instance did not answer or answered 502, 503 or 504. Otherwise it is not sent again, and the next request starts at the next instance. |
 | `Retry` | `new RetrySettings { Attempts = 3 }`: idempotent requests are tried again after a connection failure or a 429, 502, 503 or 504, waiting `BaseDelay` (200 ms) and doubling it each time. Off by default. A request that creates state is never retried. |
 | `Signer` | An `ISigner` for admin requests, used instead of `SigningKey` and `KeyId`: implement it for an HSM, or use `SeedSigner` for a key read at start. |
-| `Headers` | Extra headers on every request, such as for an API gateway in front of the NA. |
+| `Headers` | Extra headers on every request, such as for an API gateway in front of the NA. The constructor refuses a header HTTP cannot carry, the four `X-Admin-` headers the SDK sets for a signed request, and `Content-` headers. |
 | `HttpHandler` | The handler requests go through, such as a `SocketsHttpHandler` with a `PooledConnectionLifetime`, so that a long-lived client follows DNS changes. The client does not dispose it. |
 | `HttpClient` | An `HttpClient` to send with, such as a typed client from `IHttpClientFactory`; its own `Timeout` applies. The client does not dispose it. A resilience handler in its pipeline must not retry POSTs: a repeated admin request carries the same signature and nonce, and the NA refuses it as a replay after the first may have been applied. Nor should a handler read or buffer the response body: an answer whose body cannot be read would look like no answer, and break the glass of a governed action. |
 | `Timeout` | Each attempt's timeout (each request, and each read of the NA's key); 10 s by default. A call that fails over or retries can take longer. |
@@ -1928,13 +1928,20 @@ All of them derive from `GenesisMeshException` (`Status`, `Code`, `Detail`).
 
 - `RetryAfter` is the wait the NA named (`Retry-After`), such as with a 429; null when it named none.
 - `Details` is the NA's `details` of the error, such as the failing checks of a not-ready NA.
+- `RequestId` (1.11.1) is the NA's ID of the request (`error.request_id`, or the answer's `X-Request-ID` header),
+  to name the request to whoever reads the NA's logs; null when the answer carried none.
 - A failure to read the NA's key from `/sovereign.json` is the exception for that answer's status with the code
   `na_public_key_unavailable`. Before 1.9 an answer without the key was an `InvalidOperationException`.
 
 A `SecretMaterialException` (1.9.0, code `evidence_secret_material`) is
 thrown before anything is signed or sent when an evaluation context holds
-secret material or more than 16 KiB of metadata (`EvidenceMetadata`): the
-SDK's own guard for contexts, and the NA's rule for evidence. An
+secret material, or evidence holds secret material or more than 16 KiB of
+metadata (`EvidenceMetadata`), which is the NA's rule for evidence. From
+1.11.1 a context's size is left to the NA, which limits it from 1.11.2
+(`400 invalid_context`). A string that holds half of a surrogate pair, in a
+request's body, path or query, is refused with a `StrictJsonException`
+(`lone_surrogate`) before anything is signed: JSON would carry another value
+than the one passed. An
 `OutOfBandRecordException` (1.9.0) is thrown before an observation or a
 break-glass record is signed when the NA would refuse it, with the NA's code
 (`observation_malformed`, `break_glass_secret_material`, ...). Both have

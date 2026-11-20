@@ -62,11 +62,36 @@ internal sealed class Transport : IDisposable
                 // signature, nonce and body) is never sent on to whatever origin a 3xx names.
                 : new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false }, disposeHandler: true) { Timeout = timeout });
         _headers = opts.Headers?.ToArray() ?? [];
+        foreach (var (name, value) in _headers)
+        {
+            // Sent as they are with every request: what HTTP cannot carry, or what would stand in for a header of the
+            // SDK's own, is refused here rather than sent (a line break in a value would add a header).
+            if (name.Length == 0 || name.Any(c => !IsTokenChar(c)))
+                throw new ArgumentException($"genesismesh: Headers names a header HTTP cannot carry ({JsonSerializer.Serialize(name)})", nameof(opts));
+            if (AdminHeaders.Contains(name))
+                throw new ArgumentException($"genesismesh: the header {name} is set by the SDK for each signed request", nameof(opts));
+            if (name.StartsWith("Content-", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException($"genesismesh: the header {name} describes a request's body, which the SDK writes", nameof(opts));
+            if (value is null || value.Any(c => c is (< ' ' and not '\t') or > '~'))
+                throw new ArgumentException($"genesismesh: the value of the header {name} must be visible ASCII, without line breaks", nameof(opts));
+        }
 
+        // A custom signer's key ID is checked when a request is signed: the signer may not have it yet.
+        if (opts.Signer is null && !string.IsNullOrEmpty(opts.SigningKey) && !VisibleAscii(opts.KeyId))
+            throw new ArgumentException("genesismesh: KeyId must be visible ASCII: it is sent as a header", nameof(opts));
         _signer = opts.Signer
             ?? (string.IsNullOrEmpty(opts.SigningKey) ? null : new SeedSigner(Auth.LoadSeed(opts.SigningKey), opts.KeyId ?? ""));
         _audience = string.IsNullOrEmpty(opts.Audience) ? null : opts.Audience;
     }
+
+    /// <summary>The headers the SDK sets for each signed request, which <see cref="ClientOptions.Headers"/> cannot name.</summary>
+    private static readonly HashSet<string> AdminHeaders =
+        new(["X-Admin-Key-Id", "X-Admin-Signature", "X-Admin-Timestamp", "X-Admin-Nonce"], StringComparer.OrdinalIgnoreCase);
+
+    private static bool VisibleAscii(string? value) => value is null || value.All(c => c is >= ' ' and <= '~');
+
+    private static bool IsTokenChar(char c) =>
+        c is (>= '0' and <= '9') or (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') || "!#$%&'*+-.^_`|~".Contains(c);
 
     private static bool IsHttpUrl(string? url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
@@ -180,10 +205,11 @@ internal sealed class Transport : IDisposable
         var used = Volatile.Read(ref _active);
         int status;
         byte[] body;
+        string? requestId = null;
         var unreadable = false;
         try
         {
-            (status, body) = await GetAtAsync(Endpoint(used), "/sovereign.json", CancellationToken.None).ConfigureAwait(false);
+            (status, body, requestId) = await GetAtAsync(Endpoint(used), "/sovereign.json", CancellationToken.None).ConfigureAwait(false);
         }
         catch (NetworkException e) when (e.Code == NetworkException.ResponseBodyUnreadable && e.AnswerStatus is < 200 or >= 300)
         {
@@ -213,8 +239,10 @@ internal sealed class Transport : IDisposable
         if (status != 200 || string.IsNullOrEmpty(key))
         {
             if (FailoverStatus.Contains(status)) MoveFrom(used);
-            throw ErrorMapping.ForStatus(status, LookupUnavailable,
+            var unavailable = ErrorMapping.ForStatus(status, LookupUnavailable,
                 $"Could not read the NA public key from /sovereign.json (HTTP {status}{(unreadable ? ", its body could not be read" : "")})");
+            unavailable.RequestId = requestId;
+            throw unavailable;
         }
         _audience = key;
         return key;
@@ -274,7 +302,7 @@ internal sealed class Transport : IDisposable
     /// <exception cref="JsonException">A 200 answer whose body is not strict JSON.</exception>
     internal async Task<(int Status, T? Body, JsonElement Details)> PublicGetAtAsync<T>(string baseUrl, string path, CancellationToken ct)
     {
-        var (status, bytes) = await GetAtAsync(baseUrl.TrimEnd('/'), path, ct).ConfigureAwait(false);
+        var (status, bytes, _) = await GetAtAsync(baseUrl.TrimEnd('/'), path, ct).ConfigureAwait(false);
         if (status == 200)
         {
             var text = StrictJsonReader.DecodeUtf8(bytes);
@@ -323,9 +351,13 @@ internal sealed class Transport : IDisposable
     /// <summary>One request: <paramref name="NoRetry"/> sends an idempotent request without <see cref="ClientOptions.Retry"/>, failover kept.</summary>
     private readonly record struct Spec(
         HttpMethod Method, string Path, IReadOnlyDictionary<string, string>? Query, object? Body, bool Admin, bool Idempotent,
-        bool NoRetry = false);
+        bool NoRetry = false)
+    {
+        /// <summary>The body as sent: written once (<see cref="Whole(Spec)"/>), for every attempt.</summary>
+        public byte[]? Json { get; init; }
+    }
 
-    private sealed record Answer(int Status, byte[] Body, TimeSpan? RetryAfter)
+    private sealed record Answer(int Status, byte[] Body, TimeSpan? RetryAfter, string? RequestId = null)
     {
         public bool Ok => Status is >= 200 and < 300;
     }
@@ -337,6 +369,7 @@ internal sealed class Transport : IDisposable
     /// </summary>
     private async Task<Answer> SendAsync(Spec spec, CancellationToken ct)
     {
+        spec = Whole(spec);
         var failovers = _baseUrls.Length - 1;
         var retries = spec.Idempotent && !spec.NoRetry ? _retryAttempts : 0;
         var failoversLeft = failovers;
@@ -387,6 +420,28 @@ internal sealed class Transport : IDisposable
         }
     }
 
+    /// <summary>
+    /// The request with its body written once (<see cref="Spec.Json"/>), and for a signed request read back as the
+    /// JSON that is signed. System.Text.Json writes half of a surrogate pair as U+FFFD, so the NA would act on another
+    /// value than the caller passed: such a string in the path, the query or the body is refused
+    /// (<c>lone_surrogate</c>) before anything is signed.
+    /// </summary>
+    private static Spec Whole(Spec spec)
+    {
+        WholeStrings.Whole(spec.Path);
+        foreach (var (name, value) in spec.Query ?? EmptyQuery)
+        {
+            WholeStrings.Whole(name);
+            WholeStrings.Whole(value);
+        }
+        if (spec.Body is null) return spec;
+        if (spec.Body is JsonElement element) return spec with { Json = JsonSerializer.SerializeToUtf8Bytes(element) };
+        var json = JsonSerializer.SerializeToUtf8Bytes(spec.Body, spec.Body.GetType(), WholeStrings.Options);
+        return spec with { Json = json, Body = spec.Admin ? JsonSerializer.Deserialize<JsonElement>(json) : spec.Body };
+    }
+
+    private static readonly IReadOnlyDictionary<string, string> EmptyQuery = new Dictionary<string, string>();
+
     private TimeSpan Backoff(int attempt)
     {
         var delay = _retryBaseDelay.TotalMilliseconds * Math.Pow(2, attempt);
@@ -398,6 +453,11 @@ internal sealed class Transport : IDisposable
     {
         if (_signer is null)
             throw new InvalidOperationException($"genesismesh: signing key required for admin route {spec.Path}");
+        // Sent empty, the NA would refuse the request as one from no key: 401, with nothing wrong with the key.
+        if (string.IsNullOrEmpty(_signer.KeyId))
+            throw new InvalidOperationException($"genesismesh: a signing key needs a key ID (ClientOptions.KeyId) for admin route {spec.Path}");
+        if (!VisibleAscii(_signer.KeyId))
+            throw new InvalidOperationException("genesismesh: the signer's key ID must be visible ASCII: it is sent as a header");
         string audience;
         try
         {
@@ -427,10 +487,10 @@ internal sealed class Transport : IDisposable
             req.Headers.Add("X-Admin-Nonce", admin.Nonce);
         }
 
-        if (spec.Body is not null)
+        if (spec.Json is { } json)
         {
-            var json = JsonSerializer.Serialize(spec.Body, Auth.SerializerOptions);
-            req.Content = new StringContent(json, Encoding.UTF8, new MediaTypeHeaderValue("application/json"));
+            req.Content = new ByteArrayContent(json);
+            req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
         }
 
         var started = Stopwatch.GetTimestamp();
@@ -438,18 +498,22 @@ internal sealed class Transport : IDisposable
         RefuseRedirect(req, resp);
         // The bytes, so a body that is not UTF-8 is refused rather than repaired.
         var bytes = await BodyAsync(req, resp, started, ct).ConfigureAwait(false);
-        return new Answer((int)resp.StatusCode, bytes, RetryAfter(resp.Headers.RetryAfter));
+        return new Answer((int)resp.StatusCode, bytes, RetryAfter(resp.Headers.RetryAfter), RequestIdOf(resp));
     }
 
-    /// <summary>An unauthenticated GET to one endpoint: its status and body bytes.</summary>
-    private async Task<(int Status, byte[] Body)> GetAtAsync(string baseUrl, string path, CancellationToken ct)
+    /// <summary>The answer's <c>X-Request-ID</c>, null when it has none.</summary>
+    private static string? RequestIdOf(HttpResponseMessage resp) =>
+        resp.Headers.TryGetValues("X-Request-ID", out var ids) && ids.FirstOrDefault() is { Length: > 0 } id ? id : null;
+
+    /// <summary>An unauthenticated GET to one endpoint: its status, body bytes and request ID.</summary>
+    private async Task<(int Status, byte[] Body, string? RequestId)> GetAtAsync(string baseUrl, string path, CancellationToken ct)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, baseUrl + path);
         foreach (var (name, value) in _headers) req.Headers.TryAddWithoutValidation(name, value);
         var started = Stopwatch.GetTimestamp();
         using var resp = await SendOnceAsync(req, ct).ConfigureAwait(false);
         RefuseRedirect(req, resp);
-        return ((int)resp.StatusCode, await BodyAsync(req, resp, started, ct).ConfigureAwait(false));
+        return ((int)resp.StatusCode, await BodyAsync(req, resp, started, ct).ConfigureAwait(false), RequestIdOf(resp));
     }
 
     /// <summary>The code of the exception for an answer that is a redirect, which the client does not follow.</summary>
@@ -464,7 +528,10 @@ internal sealed class Transport : IDisposable
         if ((int)resp.StatusCode is not (301 or 302 or 303 or 307 or 308)) return;
         var location = resp.Headers.Location is { } to ? $" to {to.OriginalString}" : "";
         throw new GenesisMeshException((int)resp.StatusCode, UnexpectedRedirect,
-            $"{req.Method} {req.RequestUri?.AbsolutePath} was answered with a redirect{location}; redirects are not followed");
+            $"{req.Method} {req.RequestUri?.AbsolutePath} was answered with a redirect{location}; redirects are not followed")
+        {
+            RequestId = RequestIdOf(resp),
+        };
     }
 
     /// <summary>
@@ -576,7 +643,7 @@ internal sealed class Transport : IDisposable
     private static T Parse<T>(Answer answer)
     {
         if (!answer.Ok)
-            throw ErrorMapping.Parse(answer.Status, Encoding.UTF8.GetString(answer.Body), answer.RetryAfter);
+            throw ErrorMapping.Parse(answer.Status, Encoding.UTF8.GetString(answer.Body), answer.RetryAfter, answer.RequestId);
         var raw = StrictJsonReader.DecodeUtf8(answer.Body);
         var empty = string.IsNullOrWhiteSpace(raw);
 
@@ -625,7 +692,7 @@ internal sealed class Transport : IDisposable
     private static string Text(Answer answer)
     {
         if (!answer.Ok)
-            throw ErrorMapping.Parse(answer.Status, Encoding.UTF8.GetString(answer.Body), answer.RetryAfter);
+            throw ErrorMapping.Parse(answer.Status, Encoding.UTF8.GetString(answer.Body), answer.RetryAfter, answer.RequestId);
         return StrictJsonReader.DecodeUtf8(answer.Body);
     }
 

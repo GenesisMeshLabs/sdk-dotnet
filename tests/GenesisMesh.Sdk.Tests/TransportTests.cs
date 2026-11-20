@@ -799,7 +799,7 @@ public class TransportTests
     {
         var answers = new Queue<HttpResponseMessage>([Json(200, "line\n"), Json(200, "{\"a\":1}\n"), Json(503, "bad")]);
         using var handler = new FuncHandler(_ => answers.Dequeue());
-        using var transport = new Transport(new ClientOptions { BaseUrl = A, Audience = "TEST", SigningKey = TestHelpers.ZeroSeedB64, HttpHandler = handler });
+        using var transport = new Transport(new ClientOptions { BaseUrl = A, Audience = "TEST", SigningKey = TestHelpers.ZeroSeedB64, KeyId = "ops", HttpHandler = handler });
         Assert.Equal("line\n", await transport.AdminGetTextAsync("/admin/evidence/export", null, default));
         Assert.Equal("{\"a\":1}\n", await transport.PublicGetTextAsync("/na/key-history", default));
         var ex = await Assert.ThrowsAsync<ServerException>(() => transport.AdminGetTextAsync("/admin/evidence/export", null, default));
