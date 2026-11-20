@@ -303,7 +303,8 @@ internal static class ErrorMapping
             {
                 code = Text(error, "code") ?? "";
                 message = Text(error, "message") ?? body;
-                requestId = Text(error, "request_id") ?? requestId;
+                // An empty ID names nothing: the header's is kept.
+                if (Text(error, "request_id") is { Length: > 0 } id) requestId = id;
                 if (error.TryGetProperty("details", out var d)) details = d.Clone();
             }
         }

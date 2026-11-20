@@ -19,12 +19,16 @@ public sealed class ClientOptions
     /// <summary>Base64-encoded 32-byte Ed25519 seed (required for admin routes unless <see cref="Signer"/> is set).</summary>
     public string? SigningKey { get; set; }
 
-    /// <summary>Key identifier sent in X-Admin-Key-Id (required for admin routes). Ignored when <see cref="Signer"/> is set.</summary>
+    /// <summary>
+    /// Key identifier sent in X-Admin-Key-Id (required for admin routes), visible ASCII: the constructor refuses another
+    /// with an <see cref="ArgumentException"/>. Ignored when <see cref="Signer"/> is set.
+    /// </summary>
     public string? KeyId { get; set; }
 
     /// <summary>
     /// The operator signer for admin routes, such as one backed by a key read from Key Vault or by an HSM. Takes
-    /// precedence over <see cref="SigningKey"/> and <see cref="KeyId"/>; its key ID is sent.
+    /// precedence over <see cref="SigningKey"/> and <see cref="KeyId"/>; its key ID is sent, and checked when a request
+    /// is signed (an empty one or one that is not visible ASCII is an <see cref="InvalidOperationException"/>).
     /// </summary>
     public ISigner? Signer { get; set; }
 
@@ -47,7 +51,13 @@ public sealed class ClientOptions
     /// </summary>
     public RetrySettings? Retry { get; set; }
 
-    /// <summary>Extra headers on every request, such as for an API gateway in front of the NA.</summary>
+    /// <summary>
+    /// Extra headers on every request, such as for an API gateway in front of the NA. The constructor refuses, with an
+    /// <see cref="ArgumentException"/>, a name HTTP cannot carry, a value that is not visible ASCII (a tab is kept),
+    /// one of the headers the SDK sets for a signed request (<c>X-Admin-Key-Id</c>, <c>X-Admin-Signature</c>,
+    /// <c>X-Admin-Timestamp</c>, <c>X-Admin-Nonce</c>), and a <c>Content-</c> header, which describes the body the SDK
+    /// writes.
+    /// </summary>
     public IReadOnlyDictionary<string, string>? Headers { get; set; }
 
     /// <summary>

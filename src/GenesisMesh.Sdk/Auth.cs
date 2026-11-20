@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using NSec.Cryptography;
 
@@ -203,7 +204,10 @@ public sealed class AdminHeaders
 internal sealed class WholeStrings : JsonConverter<string>
 {
     /// <summary><see cref="Auth.SerializerOptions"/>, writing strings whole: what signed records and request bodies are written with.</summary>
-    internal static readonly JsonSerializerOptions Options = new(Auth.SerializerOptions) { Converters = { new WholeStrings() } };
+    internal static readonly JsonSerializerOptions Options = new(Auth.SerializerOptions)
+    {
+        Converters = { new WholeStrings(), new WholeChars(), new WholeNodes() },
+    };
 
     // Only written with: answers and records are read with Auth.SerializerOptions.
     public override string? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
@@ -222,8 +226,69 @@ internal sealed class WholeStrings : JsonConverter<string>
         {
             if (char.IsHighSurrogate(value[i]) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1])) i++;
             else if (char.IsSurrogate(value[i]))
-                throw new StrictJsonException("lone_surrogate", "a string holds an unpaired surrogate");
+                throw Lone();
         }
         return value;
+    }
+
+    internal static StrictJsonException Lone() => new("lone_surrogate", "a string holds an unpaired surrogate");
+
+    /// <summary>A <c>char</c> is one UTF-16 unit: a surrogate is half of a pair whatever follows it.</summary>
+    private sealed class WholeChars : JsonConverter<char>
+    {
+        public override char Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            reader.GetString() is [var c] ? c : throw new JsonException("not one character");
+
+        public override void Write(Utf8JsonWriter writer, char value, JsonSerializerOptions options) =>
+            writer.WriteStringValue(char.IsSurrogate(value) ? throw Lone() : value.ToString());
+
+        public override void WriteAsPropertyName(Utf8JsonWriter writer, char value, JsonSerializerOptions options) =>
+            writer.WritePropertyName(char.IsSurrogate(value) ? throw Lone() : value.ToString());
+    }
+
+    /// <summary>
+    /// A <see cref="JsonNode"/> writes its keys and strings itself, past the converters: each is checked before the
+    /// node is written.
+    /// </summary>
+    private sealed class WholeNodes : JsonConverterFactory
+    {
+        public override bool CanConvert(Type typeToConvert) => typeof(JsonNode).IsAssignableFrom(typeToConvert);
+
+        public override JsonConverter CreateConverter(Type typeToConvert, JsonSerializerOptions options) =>
+            (JsonConverter)Activator.CreateInstance(typeof(Node<>).MakeGenericType(typeToConvert))!;
+
+        private sealed class Node<T> : JsonConverter<T> where T : JsonNode
+        {
+            public override T? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+                (T?)JsonNode.Parse(ref reader);
+
+            public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options)
+            {
+                Check(value);
+                value.WriteTo(writer, options);
+            }
+        }
+
+        private static void Check(JsonNode? node)
+        {
+            switch (node)
+            {
+                case JsonObject members:
+                    foreach (var (name, member) in members)
+                    {
+                        Whole(name);
+                        Check(member);
+                    }
+                    break;
+                case JsonArray items:
+                    foreach (var item in items) Check(item);
+                    break;
+                case JsonValue value when value.TryGetValue<string>(out var text):
+                    Whole(text);
+                    break;
+                case JsonValue value when value.TryGetValue<char>(out var c) && char.IsSurrogate(c):
+                    throw Lone();
+            }
+        }
     }
 }
