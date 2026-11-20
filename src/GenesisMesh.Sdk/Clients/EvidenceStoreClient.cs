@@ -164,8 +164,13 @@ public sealed partial class EvidenceStoreClient
     /// Submits the outbox's pending records in the order they were added. A record waits while one it chains from is
     /// pending; a record whose predecessor was refused is sent too, and is a dead letter
     /// (<see cref="EvidenceOutbox.PredecessorDeadLettered"/>) when the NA refuses it for that gap. Records in backoff
-    /// are skipped unless <see cref="FlushOptions.IgnoreBackoff"/>; a transient failure ends the run, leaving the rest
-    /// for the next one. Run it at startup and on a timer. A call joins the run in progress when that run tries
+    /// are skipped unless <see cref="FlushOptions.IgnoreBackoff"/>. The run ends, leaving the rest for the next one,
+    /// when the NA cannot take records now: no answer, an answer that cannot be read, a failure in this process, a
+    /// status that is not a 4xx (a redirect, a <c>5xx</c>), or a 4xx about the caller or the store rather than the
+    /// record (<c>401</c>, <c>403</c>, <c>404</c>, <c>408</c>, <c>429</c>). A record the NA answered but did not admit
+    /// yet (a gap behind a record it does not hold, an executor key not registered yet) waits with its own backoff and
+    /// holds back only the records that chain from it (1.11.1: it used to end every run in which it was due, so no
+    /// record behind it, of any resource, was sent by that run). Run it at startup and on a timer. A call joins the run in progress when that run tries
     /// everything it asks for, and otherwise starts one once it ends.
     /// </summary>
     /// <exception cref="OutboxException">No outbox is configured (<c>outbox_required</c>), or it cannot be read.</exception>
@@ -1205,11 +1210,23 @@ public sealed partial class EvidenceStoreClient
             {
                 waiting.Add(digest);
                 pending.Add(delivery.Queued);
-                stopped = true;
+                // The run ends when the NA cannot take records now: the next one would meet the same. A record the NA
+                // answered but did not admit yet (a gap behind a record it does not hold, an executor key not registered
+                // yet) waits alone, with the records that chain from it.
+                stopped = CannotTakeRecords(delivery.Queued.LastError);
             }
         }
         return (new FlushResult { Admitted = admitted, Pending = pending, DeadLettered = deadLettered }, outcomes);
     }
+
+    /// <summary>
+    /// True when a failed submission says the NA cannot take records now, so the next record would meet the same: no
+    /// answer, an answer that could not be read or a failure in this process (status 0), anything that is not a 4xx (a
+    /// redirect, a 5xx), or a 4xx about the caller or the store rather than the record (401, 403, 404, 408, 429: a
+    /// proxy's sign-in page, a store that is off, a throttle).
+    /// </summary>
+    private static bool CannotTakeRecords(SubmissionFailure? failure) =>
+        failure is null || failure.Status is 401 or 403 or 404 or 408 or 429 || failure.Status is not (>= 400 and < 500);
 
     /// <summary>Submits one entry and stores what became of it. Throws only when the caller cancels.</summary>
     private async Task<Delivery> Attempt(IOutbox<OutboxEntry> outbox, List<OutboxEntry> entries, OutboxEntry entry, CancellationToken ct)
