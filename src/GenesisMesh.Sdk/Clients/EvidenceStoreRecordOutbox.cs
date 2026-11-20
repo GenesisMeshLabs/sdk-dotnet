@@ -9,8 +9,10 @@ public sealed partial class EvidenceStoreClient
     /// <summary>
     /// The kinds a flush sends first, in this order. Break-glass records share the NA's submission rate with
     /// observations, and an observation of the same change then finds its break-glass record; grant uses go next, in
-    /// the order they were made, so an observation of the change finds its use. Remediation records go last, once the
-    /// changes they remediate are recorded and judged.
+    /// the order they were made, so an observation of the change finds its use. The NA judges an observation once, when
+    /// it admits it, against the records it holds then: an observation of a resource a break-glass record or grant use
+    /// of which still waits in the run waits with it (<see cref="RecordRun.HeldBack"/>). Remediation records go last,
+    /// once the changes they remediate are recorded and judged.
     /// </summary>
     private static readonly string[] FirstKinds = [RecordOutboxKinds.BreakGlass, RecordOutboxKinds.GrantExecution, RecordOutboxKinds.Observation];
 
@@ -80,9 +82,32 @@ public sealed partial class EvidenceStoreClient
         /// <summary>The grants a use of which waits: the uses after it would leave a gap, so they wait with it.</summary>
         private readonly HashSet<string> _waitingGrants = new(StringComparer.Ordinal);
 
-        /// <summary>True when <paramref name="entry"/> is a use of a grant an earlier use of which waits in this run.</summary>
-        public bool HeldBack(RecordOutboxEntry entry) =>
-            entry.Kind == RecordOutboxKinds.GrantExecution && GrantId(entry) is { } grant && _waitingGrants.Contains(grant);
+        /// <summary>
+        /// The resources a break-glass record or grant use of which waits in this run, from the first
+        /// <see cref="_scanned"/> entries of <see cref="Pending"/>.
+        /// </summary>
+        private readonly HashSet<string> _waitingResources = new(StringComparer.Ordinal);
+        private int _scanned;
+
+        /// <summary>
+        /// True when <paramref name="entry"/> waits without being tried: a use of a grant an earlier use of which waits
+        /// in this run, or an observation of a resource a break-glass record or grant use of which waits in this run.
+        /// The NA would judge such an observation without the record that governs the change, and never judges it again.
+        /// </summary>
+        public bool HeldBack(RecordOutboxEntry entry)
+        {
+            if (entry.Kind == RecordOutboxKinds.GrantExecution)
+                return Field(entry, "grant_id") is { } grant && _waitingGrants.Contains(grant);
+            if (entry.Kind != RecordOutboxKinds.Observation) return false;
+            for (; _scanned < Pending.Count; _scanned++)
+            {
+                var waiting = Pending[_scanned];
+                if (waiting.Kind is RecordOutboxKinds.BreakGlass or RecordOutboxKinds.GrantExecution
+                    && Field(waiting, "resource_id") is { } resource)
+                    _waitingResources.Add(resource);
+            }
+            return Field(entry, "resource_id") is { } observed && _waitingResources.Contains(observed);
+        }
 
         /// <summary>
         /// Files what became of a record submitted alone; true when the run ends. It ends when the NA cannot take
@@ -94,13 +119,13 @@ public sealed partial class EvidenceStoreClient
         {
             if (Settle(entry, delivery)) return false;
             if (CannotTakeRecords(delivery.Queued!.LastError)) return true;
-            if (entry.Kind == RecordOutboxKinds.GrantExecution && GrantId(entry) is { } grant) _waitingGrants.Add(grant);
+            if (entry.Kind == RecordOutboxKinds.GrantExecution && Field(entry, "grant_id") is { } grant) _waitingGrants.Add(grant);
             return false;
         }
 
-        private static string? GrantId(RecordOutboxEntry entry) =>
-            entry.Record.ValueKind == JsonValueKind.Object && entry.Record.TryGetProperty("grant_id", out var id)
-                && id.ValueKind == JsonValueKind.String ? id.GetString() : null;
+        private static string? Field(RecordOutboxEntry entry, string name) =>
+            entry.Record.ValueKind == JsonValueKind.Object && entry.Record.TryGetProperty(name, out var value)
+                && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     }
 
     /// <summary>
@@ -393,7 +418,8 @@ public sealed partial class EvidenceStoreClient
             var batch = new List<RecordOutboxEntry> { entry };
             try
             {
-                while (i < entries.Count && batch.Count < size && entries[i].Kind == RecordOutboxKinds.Observation && Due(entries[i], ignoreBackoff))
+                while (i < entries.Count && batch.Count < size && entries[i].Kind == RecordOutboxKinds.Observation && Due(entries[i], ignoreBackoff)
+                       && !run.HeldBack(entries[i]))
                 {
                     var next = entries[i++];
                     if (TakeRecord(next, tried: true, run)) batch.Add(next);

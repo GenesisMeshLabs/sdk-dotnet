@@ -596,10 +596,99 @@ public sealed class RecordOutboxTests : IDisposable
         Assert.Equal(["b-1", "o-later"], (await gm.EvidenceStore.FlushRecords(new FlushOptions { IgnoreBackoff = true })).Admitted.Select(e => e.Id));
     }
 
-    private static RecordOutboxEntry Use(string id, string grant, int sequence) => Raw(id, RecordOutboxKinds.GrantExecution) with
+    private static RecordOutboxEntry Use(string id, string grant, int sequence, string? resource = null) => Raw(id, RecordOutboxKinds.GrantExecution) with
     {
-        Record = JsonSerializer.SerializeToElement(new Dictionary<string, object?> { ["id"] = id, ["grant_id"] = grant, ["use_sequence"] = sequence }),
+        Record = JsonSerializer.SerializeToElement(new Dictionary<string, object?>
+        {
+            ["id"] = id,
+            ["grant_id"] = grant,
+            ["use_sequence"] = sequence,
+            ["resource_id"] = resource,
+        }),
     };
+
+    /// <summary>An entry of <paramref name="kind"/> whose record changes <paramref name="resource"/>.</summary>
+    private static RecordOutboxEntry Of(string id, string kind, string resource, string? nextAttemptAt = null) => Raw(id, kind, nextAttemptAt) with
+    {
+        Record = JsonSerializer.SerializeToElement(new Dictionary<string, object?> { ["id"] = id, ["resource_id"] = resource }),
+    };
+
+    private static List<string?> SentObservations(Na na) =>
+        na.Sent.Where(x => x.Body.ContainsKey("observations")).SelectMany(x => x.Body["observations"]!.AsArray())
+            .Select(o => (string?)o!["id"]).ToList();
+
+    [Fact]
+    public async Task FlushRecords_HoldsBackAnObservationOfAChangeWhoseBreakGlassRecordWaits()
+    {
+        // The NA judges an observation once, against the records it holds when it admits it: sent before the
+        // break-glass record of the same change, it would be judged a change nobody recorded, for good.
+        var na = new Na();
+        na.Answer = (path, _) => path == "/evidence/break-glass" ? Refused(422, "break_glass_unknown_key") : null;
+        var outbox = new MemoryOutbox<RecordOutboxEntry>();
+        await outbox.Add(Of("b-1", RecordOutboxKinds.BreakGlass, "kv:prod/db"));
+        await outbox.Add(Of("o-same", RecordOutboxKinds.Observation, "kv:prod/db"));
+        await outbox.Add(Of("o-other", RecordOutboxKinds.Observation, "kv:prod/other"));
+        await outbox.Add(Of("o-same-2", RecordOutboxKinds.Observation, "kv:prod/db"));
+        using var gm = Client(na, outbox);
+        var result = await gm.EvidenceStore.FlushRecords();
+        Assert.Equal(["o-other"], SentObservations(na));
+        Assert.Equal(["o-other"], result.Admitted.Select(e => e.Id));
+        Assert.Equal(["b-1", "o-same", "o-same-2"], result.Pending.Select(e => e.Id));
+        Assert.Equal([1, 0, 0], result.Pending.Select(e => e.Attempts));
+        // While the break-glass record waits out its backoff, its observations wait with it.
+        Assert.Empty((await gm.EvidenceStore.FlushRecords()).Admitted);
+        Assert.Equal(["/evidence/break-glass"], na.Paths.Where(p => p != "/evidence/observations/batch").Distinct());
+        Assert.Single(na.Batches);
+        // Once the NA admits the break-glass record, the observations go after it.
+        na.Answer = (_, _) => null;
+        var last = await gm.EvidenceStore.FlushRecords(new FlushOptions { IgnoreBackoff = true });
+        Assert.Equal(["b-1", "o-same", "o-same-2"], last.Admitted.Select(e => e.Id));
+        Assert.Equal("/evidence/break-glass", na.Sent[^2].Path);
+    }
+
+    [Fact]
+    public async Task FlushRecords_HoldsBackAnObservationOfAChangeWhoseGrantUseWaits_AndAfterADeadLetterSendsIt()
+    {
+        var na = new Na();
+        na.Answer = (path, body) => (string?)body["evidence"]?["id"] switch
+        {
+            "a-1" => Refused(422, "grant_use_chain_gap"),
+            "c-1" => Refused(422, "grant_use_malformed"),
+            _ => null,
+        };
+        var outbox = new MemoryOutbox<RecordOutboxEntry>();
+        await outbox.Add(Use("a-1", "grant-a", 1, "kv:prod/a"));
+        await outbox.Add(Use("a-2", "grant-a", 2, "kv:prod/a2"));
+        await outbox.Add(Use("c-1", "grant-c", 1, "kv:prod/c"));
+        await outbox.Add(Of("o-a", RecordOutboxKinds.Observation, "kv:prod/a"));
+        await outbox.Add(Of("o-a2", RecordOutboxKinds.Observation, "kv:prod/a2"));
+        await outbox.Add(Of("o-c", RecordOutboxKinds.Observation, "kv:prod/c"));
+        using var gm = Client(na, outbox);
+        var result = await gm.EvidenceStore.FlushRecords();
+        // a-1 waits, and a-2 behind it without being sent: observations of either change wait. A use the NA refuses
+        // for good holds nothing back.
+        Assert.Equal(["o-c"], SentObservations(na));
+        Assert.Equal(["a-1", "a-2", "o-a", "o-a2"], result.Pending.Select(e => e.Id));
+        Assert.Equal("c-1", Assert.Single(result.DeadLettered).Id);
+    }
+
+    [Fact]
+    public async Task FlushRecords_HoldsBackAnObservationOfAChangeWhoseBreakGlassRecordIsInBackoff()
+    {
+        var na = new Na();
+        var outbox = new MemoryOutbox<RecordOutboxEntry>();
+        await outbox.Add(Of("b-1", RecordOutboxKinds.BreakGlass, "kv:prod/db", nextAttemptAt: EvidenceOutbox.Time(DateTimeOffset.UtcNow.AddHours(1))));
+        await outbox.Add(Of("o-1", RecordOutboxKinds.Observation, "kv:prod/other"));
+        await outbox.Add(Of("o-same", RecordOutboxKinds.Observation, "kv:prod/db"));
+        await outbox.Add(Of("o-2", RecordOutboxKinds.Observation, "kv:prod/other"));
+        using var gm = Client(na, outbox);
+        var result = await gm.EvidenceStore.FlushRecords();
+        Assert.Equal(["o-1", "o-2"], SentObservations(na));
+        Assert.Equal(["o-1", "o-2"], result.Admitted.Select(e => e.Id));
+        Assert.Equal(["b-1", "o-same"], result.Pending.Select(e => e.Id));
+        // A held-back observation ends a batch, as one in backoff does.
+        Assert.Equal([1, 1], na.Batches);
+    }
 
     [Fact]
     public async Task FlushRecords_GoesOnPastARecordTheNAAnsweredButDidNotAdmit()
@@ -607,7 +696,7 @@ public sealed class RecordOutboxTests : IDisposable
         // The executor key of the break-glass record is not registered yet: an answer about that record, not about
         // the NA. It waits with its own backoff, and the records after it are sent.
         var na = new Na();
-        na.Answer = (path, _) => path == "/evidence/break-glass" ? Refused(409, "executor_key_not_registered") : null;
+        na.Answer = (path, _) => path == "/evidence/break-glass" ? Refused(422, "break_glass_unknown_key") : null;
         var outbox = new MemoryOutbox<RecordOutboxEntry>();
         await outbox.Add(Raw("b-1", RecordOutboxKinds.BreakGlass));
         await outbox.Add(Raw("o-1"));
@@ -616,7 +705,7 @@ public sealed class RecordOutboxTests : IDisposable
         var result = await gm.EvidenceStore.FlushRecords();
         Assert.Equal(["o-1", "r-1"], result.Admitted.Select(e => e.Id));
         var waiting = Assert.Single(result.Pending);
-        Assert.Equal(("b-1", 1, 409), (waiting.Id, waiting.Attempts, waiting.LastError!.Status));
+        Assert.Equal(("b-1", 1, 422, "break_glass_unknown_key"), (waiting.Id, waiting.Attempts, waiting.LastError!.Status, waiting.LastError.Code));
         Assert.NotNull(waiting.NextAttemptAt);
         Assert.Empty(result.DeadLettered);
     }
@@ -661,7 +750,7 @@ public sealed class RecordOutboxTests : IDisposable
     public async Task FlushRecords_HoldsBackTheLaterUsesOfAGrantWhoseUseWaits_AndSendsTheOthers()
     {
         var na = new Na();
-        na.Answer = (_, body) => (string?)body["evidence"]?["id"] == "a-2" ? Refused(409, "grant_use_gap") : null;
+        na.Answer = (_, body) => (string?)body["evidence"]?["id"] == "a-2" ? Refused(422, "grant_use_chain_gap") : null;
         var outbox = new MemoryOutbox<RecordOutboxEntry>();
         await outbox.Add(Use("a-3", "grant-a", 3));
         await outbox.Add(Use("a-1", "grant-a", 1));

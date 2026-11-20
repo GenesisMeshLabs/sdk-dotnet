@@ -587,7 +587,10 @@ var flushed = await client.EvidenceStore.FlushRecords();  // at startup and on a
   when the NA cannot take records now (no answer, an answer that cannot be
   read, a redirect, a 5xx, or a 401, 403, 404, 408 or 429); the next one goes
   on from there. A record with any other answer that a retry may overcome
-  waits alone, and with it the later uses of the same grant. A record another call
+  waits alone, and with it the later uses of the same grant. While a
+  break-glass record or grant use waits (or is in backoff), the observations of
+  the same resource wait with it: the NA judges an observation once, when it
+  admits it, against the records it holds then. A record another call
   is submitting is left to it, and so is one another call stored a new state
   for since the run read the outbox.
 - A record is removed only once the NA says it holds it: `recorded`,
