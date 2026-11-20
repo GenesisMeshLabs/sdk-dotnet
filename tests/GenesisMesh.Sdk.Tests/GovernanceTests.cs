@@ -887,6 +887,76 @@ public class GovernanceTests
         Assert.Equal(OutboxStates.Pending, Assert.Single(await outbox.List()).State);
     }
 
+    public static TheoryData<int, string> AnsweredButNotAdmitted => new()
+    {
+        { 422, "resource_chain_gap" }, { 422, "evidence_chain_gap" }, { 422, "evidence_unknown_executor" }, { 404, "evidence_store_disabled" },
+    };
+
+    [Theory]
+    [MemberData(nameof(AnsweredButNotAdmitted))]
+    public async Task Outbox_AFlushGoesOnPastARecordTheNaAnsweredButDidNotAdmit(int status, string code)
+    {
+        // One record the NA does not admit yet waits alone: the records of other resources behind it are delivered.
+        var x = WithOutbox();
+        x.Na.Fail(10, FakeNa.Offline);
+        var stuck = await x.Run();
+        var others = new List<string>();
+        foreach (var resource in new[] { "kv:v/b", "kv:v/c", "kv:v/d" })
+            others.Add((await x.Run(Setup.Request(resource))).Evidence!.EvidenceId);
+        x.Na.Submissions.Clear();
+        x.Na.Submissions.Enqueue(() => Error(status, code));
+        var before = x.Na.Submitted.Count;
+        var flushed = await x.Gm.EvidenceStore.FlushPending(new FlushOptions { IgnoreBackoff = true });
+        Assert.Equal(others, flushed.Admitted.Select(e => e.Id));
+        Assert.Equal((stuck.Evidence!.EvidenceId, code), (Assert.Single(flushed.Pending).Id, flushed.Pending[0].LastError!.Code));
+        Assert.Equal(before + 4, x.Na.Submitted.Count);
+        Assert.Equal(stuck.Evidence.EvidenceId, Assert.Single(await x.Outbox!.List()).Id);
+    }
+
+    [Fact]
+    public async Task Outbox_ASuccessorOfAWaitingRecordWaitsWithIt_WhileOtherResourcesGoOn()
+    {
+        var x = WithOutbox();
+        x.Na.Fail(10, FakeNa.Offline);
+        var first = await x.Run();
+        var second = await x.Run();
+        var other = await x.Run(Setup.Request("kv:v/other"));
+        x.Na.Submissions.Clear();
+        x.Na.Submissions.Enqueue(() => Error(422, "evidence_unknown_executor"));
+        var before = x.Na.Submitted.Count;
+        var flushed = await x.Gm.EvidenceStore.FlushPending(new FlushOptions { IgnoreBackoff = true });
+        Assert.Equal(other.Evidence!.EvidenceId, Assert.Single(flushed.Admitted).Id);
+        Assert.Equal(new[] { first.Evidence!.EvidenceId, second.Evidence!.EvidenceId }, flushed.Pending.Select(e => e.Id));
+        // The successor was not sent: the NA would refuse it for the gap.
+        Assert.Equal(before + 2, x.Na.Submitted.Count);
+    }
+
+    public static TheoryData<string> CannotTakeRecords => new() { "no answer", "429", "503", "an answer that cannot be read" };
+
+    [Theory]
+    [MemberData(nameof(CannotTakeRecords))]
+    public async Task Outbox_AFlushEnds_WhenTheNaCannotTakeRecords(string failure)
+    {
+        var x = WithOutbox();
+        x.Na.Fail(10, FakeNa.Offline);
+        await x.Run();
+        await x.Run(Setup.Request("kv:v/other"));
+        x.Na.Submissions.Clear();
+        x.Na.Fail(10, failure switch
+        {
+            "429" => () => Error(429, "rate_limit_exceeded"),
+            "503" => () => Error(503, "service_unavailable"),
+            "an answer that cannot be read" => () => Json(200, "{}"),
+            _ => FakeNa.Offline,
+        });
+        var before = x.Na.Submitted.Count;
+        var flushed = await x.Gm.EvidenceStore.FlushPending(new FlushOptions { IgnoreBackoff = true });
+        Assert.Empty(flushed.Admitted);
+        Assert.Equal(2, flushed.Pending.Count);
+        // One request: the second record would meet the same.
+        Assert.Equal(before + 1, x.Na.Submitted.Count);
+    }
+
     [Fact]
     public async Task Outbox_EndsAFlushAtTheFirstTransientFailure_AndSkipsRecordsInBackoff()
     {
