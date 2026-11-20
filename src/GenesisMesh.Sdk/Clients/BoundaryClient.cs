@@ -44,8 +44,7 @@ public sealed class BoundaryClient
         if (EvidenceMetadata.CheckMetadataOnly(Transport.ToElement(request.Context ?? new EvaluationContext())) is { } reason)
             throw new SecretMaterialException(reason);
         var raw = await _t.AdminPostAsync<JsonElement>("/admin/boundary/evaluate", request, ct).ConfigureAwait(false);
-        var evaluation = Transport.Read<BoundaryEvaluation>(raw)
-            ?? throw new InvalidOperationException("genesismesh: empty response");
+        var evaluation = Transport.ReadResult<BoundaryEvaluation>(raw);
         var decision = raw.ValueKind == JsonValueKind.Object && raw.TryGetProperty("decision", out var d) ? d.GetRawText() : "null";
         return (evaluation, decision);
     }
