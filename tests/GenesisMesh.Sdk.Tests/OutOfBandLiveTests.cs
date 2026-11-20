@@ -228,6 +228,7 @@ public class OutOfBandLiveTests
         // is back, the break-glass records first. A record refused for good is a dead letter that names its quarantine
         // entry.
         var directory = Path.Combine(Path.GetTempPath(), "gm-live-records-" + Guid.NewGuid().ToString("N"));
+        var (lateSeed, lateKey) = NewKey();
         try
         {
             var outage = new Outage { InnerHandler = new HttpClientHandler() };
@@ -310,6 +311,53 @@ public class OutOfBandLiveTests
                 Assert.Equal((OutboxStates.DeadLetter, "observation_out_of_scope"), (dead.State, dead.LastError!.Code));
                 Assert.False(string.IsNullOrEmpty(dead.LastError.QuarantineId));
                 Assert.Equal(dead.Id, Assert.Single(await new FileRecordOutbox(directory).List()).Id);
+
+                // A break-glass record signed by an executor key the NA does not know yet waits, and the observation of
+                // the same change waits with it: the NA judges an observation once, when it admits it, and before the
+                // break-glass record it would judge the change unrecorded for good.
+                var late = new ExecutionRecorder("executor-b", new SeedSigner(lateSeed, "late-executor-key"));
+                var lateGlass = await late.SignBreakGlass(new BreakGlassInput
+                {
+                    ResourceId = "partner:app-5/secret",
+                    ResourceAction = ResourceActions.Rotate,
+                    Capability = "partner-secret.rotate",
+                    Justification = "NA unreachable; rotating app-5 before the key was registered",
+                    EvaluationRequest = new Dictionary<string, object?> { ["requested_capability"] = "partner-secret.rotate" },
+                    EvaluationFailure = EvaluationFailures.NetworkError,
+                    ExecutedAt = now.AddSeconds(-15),
+                    Outcome = ExecutionOutcomes.Success,
+                    ExecutionParameters = new Dictionary<string, object?> { ["version_id"] = "v7" },
+                });
+                var seen = await observer.Record(new ObservationInput
+                {
+                    ResourceId = "partner:app-5/secret",
+                    Action = ResourceActions.Rotate,
+                    Capability = "partner-secret.rotate",
+                    ChangedAt = now.AddSeconds(-14),
+                    Source = "cloud-activity-log",
+                    SourceEventId = "event-5",
+                    VersionId = "v7",
+                });
+                Assert.Equal(OutboxStates.Pending, (await down.EvidenceStore.EnqueueRecord(lateGlass)).Queued!.State);
+                Assert.Equal(OutboxStates.Pending, (await down.EvidenceStore.EnqueueRecord(seen)).Queued!.State);
+                // Restarted again, so the outbox is read with these records in it.
+                using var back = new GenesisMeshClient(new ClientOptions { BaseUrl = na.BaseUrl, RecordOutbox = new FileRecordOutbox(directory) });
+                var waiting = await back.EvidenceStore.FlushRecords(new FlushOptions { IgnoreBackoff = true });
+                Assert.Empty(waiting.Admitted);
+                Assert.Equal([(lateGlass.BreakGlassId, "break_glass_unknown_key"), (seen.ObservationId, EvidenceOutbox.NetworkError)],
+                    waiting.Pending.Select(e => (e.Id, e.LastError?.Code)));
+                Assert.Empty((await ops.EvidenceStore.ResourceChanges("partner:app-5/secret")).Changes);
+                await ops.EvidenceStore.RegisterExecutorKey(new RegisterExecutorKeyRequest
+                {
+                    KeyId = "late-executor-key",
+                    PublicKey = lateKey,
+                    ExecutorSovereignId = "executor-b",
+                });
+                var sent = await back.EvidenceStore.FlushRecords(new FlushOptions { IgnoreBackoff = true });
+                Assert.Equal([lateGlass.BreakGlassId, seen.ObservationId], sent.Admitted.Select(e => e.Id));
+                var seenJudgement = await ops.EvidenceStore.JudgeObservation(seen.ObservationId);
+                Assert.Equal(lateGlass.BreakGlassId, seenJudgement.Payload.MatchedEvidenceId);
+                Assert.Equal(dead.Id, Assert.Single(await new FileRecordOutbox(directory).List()).Id);
             }
         }
         finally
@@ -321,7 +369,7 @@ public class OutOfBandLiveTests
         var signers = new Dictionary<string, string[]>
         {
             ["observation"] = [observerKey],
-            ["break_glass"] = [executorKey],
+            ["break_glass"] = [executorKey, lateKey],
             ["judgement"] = [naKey],
             ["quarantine"] = [naKey],
             ["registry"] = [naKey],

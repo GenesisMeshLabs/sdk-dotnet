@@ -9,8 +9,10 @@ public sealed partial class EvidenceStoreClient
     /// <summary>
     /// The kinds a flush sends first, in this order. Break-glass records share the NA's submission rate with
     /// observations, and an observation of the same change then finds its break-glass record; grant uses go next, in
-    /// the order they were made, so an observation of the change finds its use. Remediation records go last, once the
-    /// changes they remediate are recorded and judged.
+    /// the order they were made, so an observation of the change finds its use. The NA judges an observation once, when
+    /// it admits it, against the records it holds then: an observation of a resource a break-glass record or grant use
+    /// of which still waits in the run waits with it (<see cref="RecordRun.HeldBack"/>). Remediation records go last,
+    /// once the changes they remediate are recorded and judged.
     /// </summary>
     private static readonly string[] FirstKinds = [RecordOutboxKinds.BreakGlass, RecordOutboxKinds.GrantExecution, RecordOutboxKinds.Observation];
 
@@ -76,6 +78,54 @@ public sealed partial class EvidenceStoreClient
 
         public RecordFlushResult Result() =>
             new() { Admitted = _admitted, Quarantined = _quarantined, Pending = Pending, DeadLettered = _deadLettered };
+
+        /// <summary>The grants a use of which waits: the uses after it would leave a gap, so they wait with it.</summary>
+        private readonly HashSet<string> _waitingGrants = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// The resources a break-glass record or grant use of which waits in this run, from the first
+        /// <see cref="_scanned"/> entries of <see cref="Pending"/>.
+        /// </summary>
+        private readonly HashSet<string> _waitingResources = new(StringComparer.Ordinal);
+        private int _scanned;
+
+        /// <summary>
+        /// True when <paramref name="entry"/> waits without being tried: a use of a grant an earlier use of which waits
+        /// in this run, or an observation of a resource a break-glass record or grant use of which waits in this run.
+        /// The NA would judge such an observation without the record that governs the change, and never judges it again.
+        /// </summary>
+        public bool HeldBack(RecordOutboxEntry entry)
+        {
+            if (entry.Kind == RecordOutboxKinds.GrantExecution)
+                return Field(entry, "grant_id") is { } grant && _waitingGrants.Contains(grant);
+            if (entry.Kind != RecordOutboxKinds.Observation) return false;
+            for (; _scanned < Pending.Count; _scanned++)
+            {
+                var waiting = Pending[_scanned];
+                if (waiting.Kind is RecordOutboxKinds.BreakGlass or RecordOutboxKinds.GrantExecution
+                    && Field(waiting, "resource_id") is { } resource)
+                    _waitingResources.Add(resource);
+            }
+            return Field(entry, "resource_id") is { } observed && _waitingResources.Contains(observed);
+        }
+
+        /// <summary>
+        /// Files what became of a record submitted alone; true when the run ends. It ends when the NA cannot take
+        /// records now (<see cref="CannotTakeRecords"/>): the next record would meet the same. A record the NA answered
+        /// but did not admit yet (an executor key not registered yet, a use behind one the NA does not hold) waits
+        /// alone, with the later uses of its grant.
+        /// </summary>
+        public bool Ends(RecordOutboxEntry entry, RecordDelivery delivery)
+        {
+            if (Settle(entry, delivery)) return false;
+            if (CannotTakeRecords(delivery.Queued!.LastError)) return true;
+            if (entry.Kind == RecordOutboxKinds.GrantExecution && Field(entry, "grant_id") is { } grant) _waitingGrants.Add(grant);
+            return false;
+        }
+
+        private static string? Field(RecordOutboxEntry entry, string name) =>
+            entry.Record.ValueKind == JsonValueKind.Object && entry.Record.TryGetProperty(name, out var value)
+                && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     }
 
     /// <summary>
@@ -156,8 +206,12 @@ public sealed partial class EvidenceStoreClient
     /// alone. A batch it throttles (429) halves the batches of this client from then on. A transient answer that names a
     /// wait (<c>Retry-After</c>, such as a 429 or a 503) holds every record back that long, at least 5 seconds and at
     /// most 15 minutes; <see cref="EnqueueRecord(ObservationRecord, CancellationToken)"/> still submits its own record.
-    /// Records in backoff are skipped unless <see cref="FlushOptions.IgnoreBackoff"/>; a transient failure ends the run,
-    /// leaving the rest for the next one, and so does an answer to a batch this SDK cannot read (one that does not give
+    /// Records in backoff are skipped unless <see cref="FlushOptions.IgnoreBackoff"/>. The run ends, leaving the rest
+    /// for the next one, when the NA cannot take records now: no answer, an answer this SDK cannot read, a redirect, a
+    /// 5xx, or an answer about the caller or the store rather than the record (401, 403, 404, 408, 429). A record the NA
+    /// answered but did not admit yet (an executor key not registered yet) waits alone with its backoff, and with it only
+    /// the later uses of the same grant; the records after it are sent. A transient failure of a batch of several
+    /// observations ends the run too, and so does an answer to a batch this SDK cannot read (one that does not give
     /// each observation of the batch one result, by its index, with a status the NA sends), which leaves the whole batch
     /// pending (<c>response_body_unreadable</c>). A record another call is submitting is left to it, pending as far as
     /// this run knows, and so is one another call stored a new state for since this run read the outbox: pending as that
@@ -346,12 +400,12 @@ public sealed partial class EvidenceStoreClient
         for (var i = 0; i < entries.Count;)
         {
             var entry = entries[i++];
-            if (!TakeRecord(entry, tried: !stopped && Due(entry, ignoreBackoff), run)) continue;
+            if (!TakeRecord(entry, tried: !stopped && Due(entry, ignoreBackoff) && !run.HeldBack(entry), run)) continue;
             if (entry.Kind != RecordOutboxKinds.Observation)
             {
                 try
                 {
-                    stopped = !run.Settle(entry, await AttemptRecord(outbox, entry, ct).ConfigureAwait(false));
+                    stopped = run.Ends(entry, await AttemptRecord(outbox, entry, ct).ConfigureAwait(false));
                 }
                 finally
                 {
@@ -364,7 +418,8 @@ public sealed partial class EvidenceStoreClient
             var batch = new List<RecordOutboxEntry> { entry };
             try
             {
-                while (i < entries.Count && batch.Count < size && entries[i].Kind == RecordOutboxKinds.Observation && Due(entries[i], ignoreBackoff))
+                while (i < entries.Count && batch.Count < size && entries[i].Kind == RecordOutboxKinds.Observation && Due(entries[i], ignoreBackoff)
+                       && !run.HeldBack(entries[i]))
                 {
                     var next = entries[i++];
                     if (TakeRecord(next, tried: true, run)) batch.Add(next);
@@ -446,7 +501,7 @@ public sealed partial class EvidenceStoreClient
 
         // One observation alone goes by itself, so the NA's answer is about that record.
         async Task<bool> Part(List<RecordOutboxEntry> records) => records.Count == 1
-            ? !run.Settle(records[0], await AttemptRecord(outbox, records[0], ct).ConfigureAwait(false))
+            ? run.Ends(records[0], await AttemptRecord(outbox, records[0], ct).ConfigureAwait(false))
             : await SubmitRecordBatch(outbox, records, run, ct).ConfigureAwait(false);
     }
 
