@@ -1948,7 +1948,8 @@ stalled past the request timeout, which covers the whole answer, or was larger
 than your `HttpClient`'s `MaxResponseContentBufferSize`: the request reached
 the NA and may have been applied. From 1.11.1 the same code covers a
 success answer that is not what the route returns: no body or `null` where a
-result is due, JSON of another shape, or the NA's error envelope under a 2xx
+result is due, JSON that is not an object of the route's type (an array, a
+string, a field of another type), or the NA's error envelope under a 2xx
 status, as a proxy answering in the NA's place gives. No call returns `null`
 for such an answer, and a call without a result does not take it as done.
 A 2xx response that

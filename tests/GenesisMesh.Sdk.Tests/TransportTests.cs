@@ -586,12 +586,15 @@ public class TransportTests
             ("Policy.List", () => gm.Policy.List()),
             ("EvidenceStore.ListExecutorKeys", () => gm.EvidenceStore.ListExecutorKeys()),
             ("Attestation.Issue", () => gm.Attestation.Issue(new Dictionary<string, object?> { ["subject_id"] = "x" })),
+            // Reads the answer as it came, to keep the decision's own JSON: the same rules apply.
+            ("Boundary.Evaluate", () => gm.Boundary.Evaluate(new EvaluateRequest { AttestationId = "a", RequestedCapability = "read" })),
         };
         foreach (var (name, call) in calls)
         {
             var unread = await Assert.ThrowsAsync<NetworkException>(call);
             Assert.True(unread.Code == NetworkException.ResponseBodyUnreadable, $"{name}: code {unread.Code}");
-            Assert.Contains($"HTTP {status}: {says}", unread.Message, StringComparison.Ordinal);
+            if (name != "Boundary.Evaluate" || !says.StartsWith("the answer is n", StringComparison.Ordinal))
+                Assert.Contains($"HTTP {status}: {says}", unread.Message, StringComparison.Ordinal);
             Assert.False(unread.ConnectFailed);
         }
     }

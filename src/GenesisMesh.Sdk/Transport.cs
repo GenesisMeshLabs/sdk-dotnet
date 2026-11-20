@@ -297,6 +297,27 @@ internal sealed class Transport : IDisposable
     /// <summary><paramref name="element"/> read as <typeparamref name="T"/>, as responses are read.</summary>
     internal static T? Read<T>(JsonElement element) => element.Deserialize<T>(Auth.SerializerOptions);
 
+    /// <summary>
+    /// A success answer kept as it came, read as the route's result: an answer that is not an object of that type is
+    /// one this SDK cannot read (<see cref="NetworkException.ResponseBodyUnreadable"/>), as in <see cref="Parse{T}"/>.
+    /// </summary>
+    internal static T ReadResult<T>(JsonElement answer)
+        where T : class
+    {
+        if (answer.ValueKind != JsonValueKind.Object)
+            throw new NetworkException($"the answer is not what the route returns (JSON {answer.ValueKind})", null,
+                connectFailed: false, NetworkException.ResponseBodyUnreadable);
+        try
+        {
+            return Read<T>(answer) ?? throw new JsonException("null");
+        }
+        catch (Exception e) when (e is JsonException or FormatException or InvalidOperationException or NotSupportedException)
+        {
+            throw new NetworkException($"the answer is not what the route returns ({e.Message})", e,
+                connectFailed: false, NetworkException.ResponseBodyUnreadable);
+        }
+    }
+
     /// <summary>One request: <paramref name="NoRetry"/> sends an idempotent request without <see cref="ClientOptions.Retry"/>, failover kept.</summary>
     private readonly record struct Spec(
         HttpMethod Method, string Path, IReadOnlyDictionary<string, string>? Query, object? Body, bool Admin, bool Idempotent,

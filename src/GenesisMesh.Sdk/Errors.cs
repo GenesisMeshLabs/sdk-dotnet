@@ -74,8 +74,8 @@ public sealed class NetworkException : Exception
     /// <summary>
     /// The code of an answer whose body could not be read: cut off, stalled past the request timeout, or larger than
     /// the client's <see cref="HttpClient.MaxResponseContentBufferSize"/>; or (1.11.1) a success that is not what the
-    /// route returns: no body or <c>null</c> where a result is due, JSON of another shape, or the NA's error envelope
-    /// under a 2xx status. The NA answered, and may have acted or decided.
+    /// route returns: no body or <c>null</c> where a result is due, JSON that is not an object of the route's type, or
+    /// the NA's error envelope under a 2xx status. The NA answered, and may have acted or decided.
     /// </summary>
     public const string ResponseBodyUnreadable = "response_body_unreadable";
 
