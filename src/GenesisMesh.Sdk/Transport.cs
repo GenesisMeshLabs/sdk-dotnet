@@ -58,7 +58,9 @@ internal sealed class Transport : IDisposable
         _http = opts.HttpClient
             ?? (opts.HttpHandler is not null
                 ? new HttpClient(opts.HttpHandler, disposeHandler: false) { Timeout = timeout }
-                : new HttpClient { Timeout = timeout });
+                // A signed request is for the NA it was built for: a redirect is not followed, so the request (its
+                // signature, nonce and body) is never sent on to whatever origin a 3xx names.
+                : new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false }, disposeHandler: true) { Timeout = timeout });
         _headers = opts.Headers?.ToArray() ?? [];
 
         _signer = opts.Signer
@@ -412,6 +414,7 @@ internal sealed class Transport : IDisposable
 
         var started = Stopwatch.GetTimestamp();
         using var resp = await SendOnceAsync(req, ct).ConfigureAwait(false);
+        RefuseRedirect(req, resp);
         // The bytes, so a body that is not UTF-8 is refused rather than repaired.
         var bytes = await BodyAsync(req, resp, started, ct).ConfigureAwait(false);
         return new Answer((int)resp.StatusCode, bytes, RetryAfter(resp.Headers.RetryAfter));
@@ -424,7 +427,23 @@ internal sealed class Transport : IDisposable
         foreach (var (name, value) in _headers) req.Headers.TryAddWithoutValidation(name, value);
         var started = Stopwatch.GetTimestamp();
         using var resp = await SendOnceAsync(req, ct).ConfigureAwait(false);
+        RefuseRedirect(req, resp);
         return ((int)resp.StatusCode, await BodyAsync(req, resp, started, ct).ConfigureAwait(false));
+    }
+
+    /// <summary>The code of the exception for an answer that is a redirect, which the client does not follow.</summary>
+    internal const string UnexpectedRedirect = "unexpected_redirect";
+
+    /// <summary>
+    /// Throws for a redirect (301, 302, 303, 307, 308), before its body is read: whatever it says, it is not the
+    /// NA's answer to the request. The exception names where it pointed.
+    /// </summary>
+    private static void RefuseRedirect(HttpRequestMessage req, HttpResponseMessage resp)
+    {
+        if ((int)resp.StatusCode is not (301 or 302 or 303 or 307 or 308)) return;
+        var location = resp.Headers.Location is { } to ? $" to {to.OriginalString}" : "";
+        throw new GenesisMeshException((int)resp.StatusCode, UnexpectedRedirect,
+            $"{req.Method} {req.RequestUri?.AbsolutePath} was answered with a redirect{location}; redirects are not followed");
     }
 
     /// <summary>

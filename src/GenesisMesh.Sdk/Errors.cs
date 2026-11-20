@@ -336,7 +336,7 @@ internal static class ErrorMapping
             429 => new RateLimitException(status, code, message),
             >= 400 and < 500 => new ClientErrorException(status, code, message),
             >= 500 => new ServerException(status, code, message),
-            // Not an error status this SDK knows (a redirect it did not follow): the base type, with the raw status.
+            // Not an error status this SDK knows (a redirect, which the client does not follow): the base type, with the raw status.
             _ => new GenesisMeshException(status, code, message),
         };
 }
