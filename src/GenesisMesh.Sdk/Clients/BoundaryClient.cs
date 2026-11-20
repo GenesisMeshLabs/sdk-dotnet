@@ -41,7 +41,9 @@ public sealed class BoundaryClient
         ArgumentNullException.ThrowIfNull(request);
         if ((request.AttestationId is null) == (request.Agreement is null))
             throw new ArgumentException("genesismesh: set exactly one of AttestationId or Agreement", nameof(request));
-        if (EvidenceMetadata.CheckMetadataOnly(Transport.ToElement(request.Context ?? new EvaluationContext())) is { } reason)
+        // Only the secret-material check applies to a context: its size and field lengths are the NA's to judge
+        // (64 KB, 400 invalid_context), and a size refusal here would name another problem.
+        if (EvidenceMetadata.SecretMaterial(Transport.ToElement(request.Context ?? new EvaluationContext())) is { } reason)
             throw new SecretMaterialException(reason);
         var raw = await _t.AdminPostAsync<JsonElement>("/admin/boundary/evaluate", request, ct).ConfigureAwait(false);
         var evaluation = Transport.ReadResult<BoundaryEvaluation>(raw);

@@ -3789,6 +3789,14 @@ public sealed class JudgementSubmission
     /// <summary>The judgement the NA signed.</summary>
     [JsonPropertyName("payload")]
     public JudgementRecord Payload { get; set; } = new();
+
+    /// <summary>
+    /// With the NA's remediation records on (protocol 1.4.0): the remediation state the judgement armed, or the
+    /// review it opened; null for a judgement that needs neither.
+    /// </summary>
+    [JsonPropertyName("remediation")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RemediationStatus? Remediation { get; set; }
 }
 
 /// <summary>A page of <see cref="EvidenceStoreClient.ResourceChanges"/>.</summary>
@@ -3905,6 +3913,14 @@ public sealed class ResourceChange
     [JsonPropertyName("rejection_code")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RejectionCode { get; set; }
+
+    /// <summary>
+    /// With the NA's remediation records on (protocol 1.4.0): the remediation state, for a change a remediation or a
+    /// review concerns; null otherwise.
+    /// </summary>
+    [JsonPropertyName("remediation")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RemediationStatus? Remediation { get; set; }
 }
 
 /// <summary>An operator key's holder, as the store records it (<see cref="EvidenceStoreClient.OperatorHolders"/>).</summary>

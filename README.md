@@ -1928,13 +1928,20 @@ All of them derive from `GenesisMeshException` (`Status`, `Code`, `Detail`).
 
 - `RetryAfter` is the wait the NA named (`Retry-After`), such as with a 429; null when it named none.
 - `Details` is the NA's `details` of the error, such as the failing checks of a not-ready NA.
+- `RequestId` (1.11.1) is the NA's ID of the request (`error.request_id`, or the answer's `X-Request-ID` header),
+  to name the request to whoever reads the NA's logs; null when the answer carried none.
 - A failure to read the NA's key from `/sovereign.json` is the exception for that answer's status with the code
   `na_public_key_unavailable`. Before 1.9 an answer without the key was an `InvalidOperationException`.
 
 A `SecretMaterialException` (1.9.0, code `evidence_secret_material`) is
 thrown before anything is signed or sent when an evaluation context holds
-secret material or more than 16 KiB of metadata (`EvidenceMetadata`): the
-SDK's own guard for contexts, and the NA's rule for evidence. An
+secret material, or evidence holds secret material or more than 16 KiB of
+metadata (`EvidenceMetadata`), which is the NA's rule for evidence. From
+1.11.1 a context's size is left to the NA, which limits it from 1.11.2
+(`400 invalid_context`). A string that holds half of a surrogate pair, in a
+request's body, path or query, is refused with a `StrictJsonException`
+(`lone_surrogate`) before anything is signed: JSON would carry another value
+than the one passed. An
 `OutOfBandRecordException` (1.9.0) is thrown before an observation or a
 break-glass record is signed when the NA would refuse it, with the NA's code
 (`observation_malformed`, `break_glass_secret_material`, ...). Both have

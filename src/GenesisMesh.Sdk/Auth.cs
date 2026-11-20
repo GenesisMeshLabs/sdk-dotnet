@@ -194,3 +194,36 @@ public sealed class AdminHeaders
     /// <summary><c>X-Admin-Nonce</c>: a value used once, so the NA refuses a replayed request.</summary>
     public string Nonce { get; init; } = "";
 }
+
+/// <summary>
+/// Strings written whole: System.Text.Json writes an unpaired surrogate as U+FFFD, so a record would sign, and a
+/// request would carry, another value than the caller's. It is refused instead (<c>lone_surrogate</c>), as the
+/// TypeScript SDK refuses it.
+/// </summary>
+internal sealed class WholeStrings : JsonConverter<string>
+{
+    /// <summary><see cref="Auth.SerializerOptions"/>, writing strings whole: what signed records and request bodies are written with.</summary>
+    internal static readonly JsonSerializerOptions Options = new(Auth.SerializerOptions) { Converters = { new WholeStrings() } };
+
+    // Only written with: answers and records are read with Auth.SerializerOptions.
+    public override string? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        reader.GetString();
+
+    public override void Write(Utf8JsonWriter writer, string value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(Whole(value));
+
+    public override void WriteAsPropertyName(Utf8JsonWriter writer, string value, JsonSerializerOptions options) =>
+        writer.WritePropertyName(Whole(value));
+
+    /// <summary><paramref name="value"/>, or a <see cref="StrictJsonException"/> when it holds half of a surrogate pair.</summary>
+    internal static string Whole(string value)
+    {
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (char.IsHighSurrogate(value[i]) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1])) i++;
+            else if (char.IsSurrogate(value[i]))
+                throw new StrictJsonException("lone_surrogate", "a string holds an unpaired surrogate");
+        }
+        return value;
+    }
+}

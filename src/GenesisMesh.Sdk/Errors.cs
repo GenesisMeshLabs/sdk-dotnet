@@ -27,6 +27,12 @@ public class GenesisMeshException : Exception
     /// </summary>
     public TimeSpan? RetryAfter { get; internal set; }
 
+    /// <summary>
+    /// The NA's ID of the request (<c>error.request_id</c>, or the <c>X-Request-ID</c> header of the answer), to
+    /// name the request to whoever reads the NA's logs; null when the answer carried none.
+    /// </summary>
+    public string? RequestId { get; internal set; }
+
     /// <summary>An error the NA answered with <paramref name="status"/>, <paramref name="code"/> and <paramref name="detail"/>.</summary>
     /// <param name="status">The HTTP status of the response.</param>
     /// <param name="code">The NA's error code.</param>
@@ -122,8 +128,8 @@ public sealed class NetworkException : Exception
 /// <summary>
 /// Thrown before anything is signed or sent when metadata would carry secret material or exceed the NA's size limit
 /// (<see cref="EvidenceMetadata"/>, code <c>evidence_secret_material</c>). The NA refuses such evidence with the same
-/// code; for a boundary evaluation's context the guard is this SDK's own, as in the TypeScript SDK, since the NA does
-/// not check contexts.
+/// code. A boundary evaluation's context is checked for secret material only: its size is the NA's to judge
+/// (<c>400 invalid_context</c>, from 1.11.2), as in the TypeScript SDK.
 /// </summary>
 public sealed class SecretMaterialException : GenesisMeshException
 {
@@ -277,42 +283,41 @@ public static class ErrorParser
 /// <summary>The typed exception for an NA error response (<see cref="Transport"/>).</summary>
 internal static class ErrorMapping
 {
-    private sealed class ErrorEnvelope
-    {
-        [JsonPropertyName("error")]
-        public ErrorBody? Error { get; set; }
-    }
-
-    private sealed class ErrorBody
-    {
-        [JsonPropertyName("message")] public string? Message { get; set; }
-        [JsonPropertyName("code")] public string? Code { get; set; }
-        [JsonPropertyName("request_id")] public string? RequestId { get; set; }
-        [JsonPropertyName("details")] public JsonElement Details { get; set; }
-    }
-
     internal static GenesisMeshException Parse(int status, string body) => Parse(status, body, null);
 
-    /// <summary>The typed exception for an error response, with the wait it named (<c>Retry-After</c>).</summary>
-    internal static GenesisMeshException Parse(int status, string body, TimeSpan? retryAfter)
+    /// <summary>
+    /// The typed exception for an error response, with the wait it named (<c>Retry-After</c>) and the request ID of
+    /// its headers. Each field of the NA's error is read on its own: one of another kind than expected (a numeric
+    /// code) is left out, and the others are kept.
+    /// </summary>
+    internal static GenesisMeshException Parse(int status, string body, TimeSpan? retryAfter, string? requestId = null)
     {
         string code = "";
         string message = body;
         JsonElement details = default;
         try
         {
-            var env = JsonSerializer.Deserialize<ErrorEnvelope>(body);
-            code = env?.Error?.Code ?? "";
-            message = env?.Error?.Message ?? body;
-            if (env?.Error?.Details is { ValueKind: not JsonValueKind.Undefined } d) details = d.Clone();
+            using var document = JsonDocument.Parse(body);
+            if (document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object)
+            {
+                code = Text(error, "code") ?? "";
+                message = Text(error, "message") ?? body;
+                requestId = Text(error, "request_id") ?? requestId;
+                if (error.TryGetProperty("details", out var d)) details = d.Clone();
+            }
         }
-        catch { /* keep defaults */ }
+        catch (JsonException) { /* not JSON: the body is the message */ }
 
-        var error = ForStatus(status, code, message);
-        error.Details = details;
-        error.RetryAfter = retryAfter;
-        return error;
+        var mapped = ForStatus(status, code, message);
+        mapped.Details = details;
+        mapped.RetryAfter = retryAfter;
+        mapped.RequestId = string.IsNullOrEmpty(requestId) ? null : requestId;
+        return mapped;
     }
+
+    private static string? Text(JsonElement holder, string name) =>
+        holder.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     /// <summary>A new exception like <paramref name="error"/>, for another caller.</summary>
     internal static GenesisMeshException Copy(GenesisMeshException error)
@@ -320,6 +325,7 @@ internal static class ErrorMapping
         var copy = ForStatus(error.Status, error.Code, error.Detail);
         copy.Details = error.Details;
         copy.RetryAfter = error.RetryAfter;
+        copy.RequestId = error.RequestId;
         return copy;
     }
 
